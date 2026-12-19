@@ -1,0 +1,13 @@
+.idea/
+.reference/
+.tools/
+build/
+.gradle/
+.kotlin/
+tools/.cache/
+__pycache__/
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db

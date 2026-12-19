@@ -1,0 +1,17 @@
+{
+  "configs": [
+    {
+      "title": "SPW Emby",
+      "config": "emby_settings.json",
+      "preferences": [
+        {
+          "type": "button",
+          "title": "Emby 页面未显示？",
+          "summary": "需要允许修改应用行为与界面，且宿主能力检查通过。点击查看说明。",
+          "arrow_type": "none",
+          "on_click": "io.github.ryanrrt.spw.emby.EmbyPlugin.showConfigurationHelp"
+        }
+      ]
+    }
+  ]
+}
