@@ -60,6 +60,7 @@ tasks.register<JavaExec>("permissionLifecycleTest") {
 
 mapOf(
         "coreTest" to "io.github.ryanrrt.spw.emby.CoreTest",
+        "i18nTest" to "io.github.ryanrrt.spw.emby.i18n.I18nTest",
         "syncTest" to "io.github.ryanrrt.spw.emby.sync.SyncTest",
         "viewRequestTest" to "io.github.ryanrrt.spw.emby.ui.ViewRequestTest",
         "credentialStoreTest" to "io.github.ryanrrt.spw.emby.credentials.CredentialStoreTest",

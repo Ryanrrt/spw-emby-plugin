@@ -1,5 +1,6 @@
 package io.github.ryanrrt.spw.emby.model;
 
+import io.github.ryanrrt.spw.emby.i18n.I18n;
 import io.github.ryanrrt.spw.emby.net.Json;
 import java.time.Instant;
 import java.util.*;
@@ -32,7 +33,7 @@ public final class EmbyModels {
             String id = Json.str(m, "Id");
             String name = Json.str(m, "Name");
             String type = Json.str(m, "CollectionType");
-            return new Library(id, name.isBlank() ? "未命名媒体库" : name, type);
+            return new Library(id, name.isBlank() ? I18n.current().unnamedLibrary : name, type);
         }
     }
 
@@ -299,7 +300,7 @@ public final class EmbyModels {
             return new Collection(
                     id,
                     name,
-                    "Emby 歌单",
+                    I18n.current().embyPlaylistLabel,
                     Math.max(0, count),
                     tag.isBlank() ? "" : id,
                     tag,
@@ -312,7 +313,10 @@ public final class EmbyModels {
             long songCount = Json.number(m, "SongCount");
             long albumCount = Json.number(m, "AlbumCount");
             if (songCount <= 0) songCount = Json.number(m, "ChildCount");
-            String subtitle = albumCount > 0 ? albumCount + " 张专辑" : "艺术家";
+            String subtitle =
+                    albumCount > 0
+                            ? I18n.current().artistAlbumCount(albumCount)
+                            : I18n.current().artistLabel;
             String tag = Json.str(Json.object(m.get("ImageTags")), "Primary");
             return new Collection(
                     id,

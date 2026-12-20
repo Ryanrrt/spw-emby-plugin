@@ -1,5 +1,6 @@
 package io.github.ryanrrt.spw.emby.sync;
 
+import io.github.ryanrrt.spw.emby.i18n.I18n;
 import io.github.ryanrrt.spw.emby.model.EmbyModels;
 import io.github.ryanrrt.spw.emby.model.EmbyModels.*;
 import io.github.ryanrrt.spw.emby.model.EmbyUri;
@@ -16,14 +17,7 @@ import java.util.function.Consumer;
 public final class EmbySyncEngine {
     public record SyncSummary(int tracks, int artists, int playlists, int removedTracks) {
         public String message() {
-            return "同步完成："
-                    + tracks
-                    + " 首歌曲、"
-                    + artists
-                    + " 位艺术家、"
-                    + playlists
-                    + " 个歌单"
-                    + (removedTracks > 0 ? "（清理 " + removedTracks + " 首已删除曲目）" : "");
+            return I18n.current().syncSummary(tracks, artists, playlists, removedTracks);
         }
     }
 
@@ -59,7 +53,7 @@ public final class EmbySyncEngine {
                 st.serverIdentity = identity;
 
                 // 1. 拉取 Emby 音频曲目
-                progress.accept("正在拉取 Emby 歌曲列表…");
+                progress.accept(I18n.current().syncProgressFetchingSongs);
                 List<String> libs =
                         st.selectedLibraryIds.isEmpty() ? List.of("") : List.copyOf(st.selectedLibraryIds);
                 Map<String, Song> remoteSongs = new LinkedHashMap<>();
@@ -70,12 +64,13 @@ public final class EmbySyncEngine {
                         for (Song s : page) remoteSongs.putIfAbsent(s.id(), s);
                         if (page.size() < EmbyClient.SYNC_PAGE_SIZE) break;
                         offset += page.size();
-                        progress.accept("正在拉取 Emby 歌曲… 已获取 " + remoteSongs.size() + " 首");
+                        progress.accept(
+                                I18n.current().syncProgressFetchingSongsCount(remoteSongs.size()));
                     }
                 }
 
                 // 2. 与 SPW 现有 Track 对比（只处理 spw-emby- 前缀，绝不触碰本地文件）
-                progress.accept("正在同步 " + remoteSongs.size() + " 首歌曲到 SPW 原生曲库…");
+                progress.accept(I18n.current().syncProgressSyncingTracks(remoteSongs.size()));
                 List<TrackRecord> existingAll = library.readAllTracks();
                 Map<String, TrackRecord> existingEmby = new LinkedHashMap<>();
                 int maxOrder = 0;
@@ -166,12 +161,12 @@ public final class EmbySyncEngine {
                         tracksChanged
                                 || (!remoteSongs.isEmpty() && library.readAllArtists().isEmpty());
                 if (needsRebuild) {
-                    progress.accept("正在重建 SPW 专辑与艺术家索引…");
+                    progress.accept(I18n.current().syncProgressRebuildingIndex);
                     library.rebuildDerivedLibraries();
                 }
 
                 // 3. 拉取 Emby 艺术家信息（合并 Artists 与 AlbumArtists）并同步头图与红心
-                progress.accept("正在同步艺术家头图与红心状态…");
+                progress.accept(I18n.current().syncProgressSyncingArtists);
                 Map<String, ArtistInfo> remoteArtists = new LinkedHashMap<>();
                 for (String libId : libs) {
                     collectArtists(client, libId, false, remoteArtists);
@@ -180,7 +175,7 @@ public final class EmbySyncEngine {
                 int syncedArtists = applyArtists(identity, remoteArtists, st);
 
                 // 4. 拉取 Emby 歌单并同步到 SPW 原生歌单
-                progress.accept("正在同步 Emby 歌单…");
+                progress.accept(I18n.current().syncProgressSyncingPlaylists);
                 List<PlaylistInfo> remotePlaylists = new ArrayList<>();
                 int plOffset = 0;
                 while (true) {
@@ -196,9 +191,18 @@ public final class EmbySyncEngine {
                         if (spwId != null) favoriteTrackIds.add(spwId);
                     }
                 }
+                List<String> recentTrackIds =
+                        st.syncRecentAsPlaylist
+                                ? collectRecentTrackIds(client, libs, embyToSpwTrackId)
+                                : List.of();
                 int syncedPlaylists =
                         applyPlaylists(
-                                client, remotePlaylists, embyToSpwTrackId, favoriteTrackIds, st);
+                                client,
+                                remotePlaylists,
+                                embyToSpwTrackId,
+                                favoriteTrackIds,
+                                recentTrackIds,
+                                st);
 
                 st.lastSyncEpochMs = System.currentTimeMillis();
                 store.save();
@@ -299,11 +303,36 @@ public final class EmbySyncEngine {
         }
     }
 
+    private static List<String> collectRecentTrackIds(
+            EmbyClient client, List<String> libs, Map<String, String> embyToSpwTrackId)
+            throws Exception {
+        Map<String, Song> merged = new LinkedHashMap<>();
+        for (String libId : libs) {
+            for (Song s : client.recentSongs(libId, SyncStateStore.RECENT_PLAYLIST_LIMIT)) {
+                merged.putIfAbsent(s.id(), s);
+            }
+        }
+        List<Song> ordered = new ArrayList<>(merged.values());
+        if (libs.size() > 1) {
+            ordered.sort(Comparator.comparingLong(Song::addedTimeMs).reversed());
+        }
+        Set<String> trackIds = new LinkedHashSet<>();
+        for (Song s : ordered) {
+            String spwId = embyToSpwTrackId.get(s.id());
+            if (spwId != null) {
+                trackIds.add(spwId);
+                if (trackIds.size() >= SyncStateStore.RECENT_PLAYLIST_LIMIT) break;
+            }
+        }
+        return new ArrayList<>(trackIds);
+    }
+
     private int applyPlaylists(
             EmbyClient client,
             List<PlaylistInfo> remotePlaylists,
             Map<String, String> embyToSpwTrackId,
             List<String> favoriteTrackIds,
+            List<String> recentTrackIds,
             State st)
             throws Exception {
         List<PlaylistRecord> spwPlaylists = library.readAllPlaylists();
@@ -322,9 +351,28 @@ public final class EmbySyncEngine {
                 activeEmbyPlaylistIds.add(SyncStateStore.FAVORITES_PLAYLIST_ID);
                 syncSinglePlaylist(
                         SyncStateStore.FAVORITES_PLAYLIST_ID,
-                        SyncStateStore.FAVORITES_PLAYLIST_TITLE,
-                        "与 Emby 红心（收藏）歌曲自动双向同步",
+                        I18n.current().favoritesPlaylistTitle,
+                        I18n.current().favoritesPlaylistDesc,
                         dedupFavs,
+                        Map.of(),
+                        spwById,
+                        st);
+                count++;
+            }
+        }
+
+        // 4b. 可选将 Emby 最近新增的前 50 首歌曲同步为只读智能歌单「Emby 最近新增」
+        if (st.syncRecentAsPlaylist) {
+            List<String> dedupRecent = new ArrayList<>(new LinkedHashSet<>(recentTrackIds));
+            SyncedPlaylist existingMapped =
+                    st.playlistsByEmbyId.get(SyncStateStore.RECENT_PLAYLIST_ID);
+            if (!dedupRecent.isEmpty() || existingMapped != null) {
+                activeEmbyPlaylistIds.add(SyncStateStore.RECENT_PLAYLIST_ID);
+                syncSinglePlaylist(
+                        SyncStateStore.RECENT_PLAYLIST_ID,
+                        I18n.current().recentPlaylistTitle,
+                        I18n.current().recentPlaylistDesc,
+                        dedupRecent,
                         Map.of(),
                         spwById,
                         st);
@@ -419,7 +467,7 @@ public final class EmbySyncEngine {
     }
 
     private void clearImportedLocked(Consumer<String> progress) throws Exception {
-        progress.accept("正在清理已导入的 Emby 曲库…");
+        progress.accept(I18n.current().syncProgressClearing);
         State st = store.snapshot();
         List<String> syncedPlaylistIds = new ArrayList<>(st.playlistsBySpwId.keySet());
         if (!syncedPlaylistIds.isEmpty()) {
@@ -455,7 +503,7 @@ public final class EmbySyncEngine {
         if (!embyTrackIds.isEmpty()) library.rebuildDerivedLibraries();
         st.clearSyncedData();
         store.save();
-        progress.accept("已清除 SPW 中全部导入的 Emby 曲目（" + embyTrackIds.size() + " 首）与同步歌单。");
+        progress.accept(I18n.current().syncProgressCleared(embyTrackIds.size()));
     }
 
     private static boolean sameMetadata(TrackRecord a, TrackRecord b) {

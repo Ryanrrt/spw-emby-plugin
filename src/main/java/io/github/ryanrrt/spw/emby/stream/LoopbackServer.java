@@ -1,5 +1,6 @@
 package io.github.ryanrrt.spw.emby.stream;
 
+import io.github.ryanrrt.spw.emby.i18n.I18n;
 import io.github.ryanrrt.spw.emby.model.EmbyModels.Song;
 import io.github.ryanrrt.spw.emby.net.EmbyClient;
 import java.io.*;
@@ -80,7 +81,7 @@ public final class LoopbackServer implements AutoCloseable {
                     s.close();
                 }
             } catch (IOException e) {
-                if (!closed) error.accept("本机流服务不可用，请重新连接");
+                if (!closed) error.accept(I18n.current().errLoopbackUnavailable);
             }
     }
 
@@ -180,7 +181,7 @@ public final class LoopbackServer implements AutoCloseable {
                 if (status == 206) {
                     Matcher m = CONTENT_RANGE.matcher(cr == null ? "" : cr);
                     if (parsed == null || !m.matches())
-                        throw new EmbyClient.ApiException("音频协议错误：无效的部分响应");
+                        throw new EmbyClient.ApiException(I18n.current().errAudioInvalidPartial);
                     long start = Long.parseLong(m.group(1)),
                             end = Long.parseLong(m.group(2)),
                             size = Long.parseLong(m.group(3));
@@ -190,7 +191,7 @@ public final class LoopbackServer implements AutoCloseable {
                             || end < start
                             || end >= size
                             || (length >= 0 && length != end - start + 1))
-                        throw new EmbyClient.ApiException("音频协议错误：响应区间与请求不一致");
+                        throw new EmbyClient.ApiException(I18n.current().errAudioRangeMismatch);
                     length = end - start + 1;
                     ranges = true;
                     responseStart = start;
@@ -201,7 +202,7 @@ public final class LoopbackServer implements AutoCloseable {
                 if (type == null) type = "application/octet-stream";
                 String low = type.toLowerCase(Locale.ROOT);
                 if (low.contains("json") || low.contains("xml") || low.startsWith("text/"))
-                    throw new EmbyClient.ApiException("音频端点返回错误文档，请检查权限或歌曲是否存在");
+                    throw new EmbyClient.ApiException(I18n.current().errAudioErrorDocument);
                 try (InputStream body = c.getInputStream()) {
                     byte[] prefix =
                             body.readNBytes((int) (length >= 0 ? Math.min(length, 256) : 256));
@@ -213,7 +214,7 @@ public final class LoopbackServer implements AutoCloseable {
                             && (sample.startsWith("<")
                                     || sample.startsWith("{")
                                     || sample.startsWith("[")))
-                        throw new EmbyClient.ApiException("音频端点返回 XML/JSON 错误，已拒绝送入播放器");
+                        throw new EmbyClient.ApiException(I18n.current().errAudioXmlJsonRejected);
                     if (length > 0 && prefix.length == 0) throw new EOFException();
                     headers(out, status, type, length, cr, ranges);
                     sent = true;
@@ -265,7 +266,7 @@ public final class LoopbackServer implements AutoCloseable {
                 error.accept(
                         e instanceof EmbyClient.ApiException
                                 ? e.getMessage()
-                                : "音频读取中断；请检查网络后重新点击播放");
+                                : I18n.current().errAudioReadInterrupted);
             }
         } finally {
             sockets.remove(socket);

@@ -144,6 +144,30 @@ public final class ArtworkCache {
         }
     }
 
+    public long capacityBytes() {
+        return capacity;
+    }
+
+    public long sizeBytes() {
+        synchronized (diskLock) {
+            if (!Files.isDirectory(root)) return 0L;
+            long total = 0L;
+            try (var stream = Files.list(root)) {
+                for (Path p : stream.toList()) {
+                    if (p.getFileName().toString().endsWith(".img") && Files.isRegularFile(p)) {
+                        try {
+                            total += Files.size(p);
+                        } catch (IOException ignored) {
+                        }
+                    }
+                }
+            } catch (IOException ignored) {
+                return 0L;
+            }
+            return total;
+        }
+    }
+
     public void clear() throws IOException {
         memCache.clear();
         synchronized (diskLock) {

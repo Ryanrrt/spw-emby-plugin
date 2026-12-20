@@ -12,6 +12,8 @@ import java.util.*;
 public final class SyncStateStore {
     public static final String FAVORITES_PLAYLIST_ID = "__spw_emby_favorites__";
     public static final String FAVORITES_PLAYLIST_TITLE = "Emby 收藏";
+    public static final String RECENT_PLAYLIST_ID = "__spw_emby_recent__";
+    public static final int RECENT_PLAYLIST_LIMIT = 50;
 
     public record SyncedTrack(
             String spwTrackId,
@@ -40,6 +42,9 @@ public final class SyncStateStore {
         public boolean autoSyncOnStartup = true;
         public boolean syncArtistCovers = true;
         public boolean syncFavoritesAsPlaylist = true;
+        public boolean syncRecentAsPlaylist = false;
+        public int autoSyncIntervalMinutes = 0;
+        public boolean enableEmbyLyrics = true;
         public boolean bidirectionalSync = true;
         public boolean autoPushNewPlaylists = false;
         public long lastSyncEpochMs = 0L;
@@ -128,6 +133,14 @@ public final class SyncStateStore {
                 state.syncArtistCovers = Json.bool(root, "syncArtistCovers");
             if (root.containsKey("syncFavoritesAsPlaylist"))
                 state.syncFavoritesAsPlaylist = Json.bool(root, "syncFavoritesAsPlaylist");
+            if (root.containsKey("syncRecentAsPlaylist"))
+                state.syncRecentAsPlaylist = Json.bool(root, "syncRecentAsPlaylist");
+            if (root.containsKey("autoSyncIntervalMinutes")) {
+                int mins = (int) Json.number(root, "autoSyncIntervalMinutes");
+                state.autoSyncIntervalMinutes = (mins == 30 || mins == 60) ? mins : 0;
+            }
+            if (root.containsKey("enableEmbyLyrics"))
+                state.enableEmbyLyrics = Json.bool(root, "enableEmbyLyrics");
             if (root.containsKey("bidirectionalSync"))
                 state.bidirectionalSync = Json.bool(root, "bidirectionalSync");
             if (root.containsKey("autoPushNewPlaylists"))
@@ -190,6 +203,9 @@ public final class SyncStateStore {
         sb.append(",\"autoSyncOnStartup\":").append(state.autoSyncOnStartup);
         sb.append(",\"syncArtistCovers\":").append(state.syncArtistCovers);
         sb.append(",\"syncFavoritesAsPlaylist\":").append(state.syncFavoritesAsPlaylist);
+        sb.append(",\"syncRecentAsPlaylist\":").append(state.syncRecentAsPlaylist);
+        sb.append(",\"autoSyncIntervalMinutes\":").append(state.autoSyncIntervalMinutes);
+        sb.append(",\"enableEmbyLyrics\":").append(state.enableEmbyLyrics);
         sb.append(",\"bidirectionalSync\":").append(state.bidirectionalSync);
         sb.append(",\"autoPushNewPlaylists\":").append(state.autoPushNewPlaylists);
         sb.append(",\"lastSyncEpochMs\":").append(state.lastSyncEpochMs);

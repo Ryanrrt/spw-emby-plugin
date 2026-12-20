@@ -2,6 +2,7 @@ package io.github.ryanrrt.spw.emby.sync;
 
 import io.github.ryanrrt.spw.emby.MockEmbyServer;
 import io.github.ryanrrt.spw.emby.MockEmbyServer.MockSong;
+import io.github.ryanrrt.spw.emby.i18n.I18n;
 import io.github.ryanrrt.spw.emby.model.EmbyUri;
 import io.github.ryanrrt.spw.emby.net.EmbyClient;
 import io.github.ryanrrt.spw.emby.stream.ArtworkCache;
@@ -198,6 +199,7 @@ public final class SyncTest {
                                 return payload;
                             });
             check(Arrays.equals(first, payload) && loads.get() == 1, "Initial load populates cache");
+            check(cache.sizeBytes() == payload.length, "ArtworkCache.sizeBytes reports disk size");
 
             byte[] second =
                     cache.getOrLoad(
@@ -214,6 +216,7 @@ public final class SyncTest {
             check(Arrays.equals(third, payload), "Reopened cache hits disk");
 
             reopened.clear();
+            check(reopened.sizeBytes() == 0L, "ArtworkCache.sizeBytes resets to 0 after clear");
             check(reopened.getOrLoad(key, () -> null) == null, "Clear wipes artwork cache");
         } finally {
             deleteTree(tmp);
@@ -228,6 +231,9 @@ public final class SyncTest {
             st.serverIdentity = "http://nas:8096|u1";
             st.selectedLibraryIds = new ArrayList<>(List.of("lib-1", "lib-2"));
             st.autoSyncOnStartup = false;
+            st.syncRecentAsPlaylist = true;
+            st.autoSyncIntervalMinutes = 30;
+            st.enableEmbyLyrics = false;
             st.autoPushNewPlaylists = true;
             st.lastSyncEpochMs = 1730000000000L;
             st.putTrack(new SyncedTrack("spw-emby-abc", "s1", "ms-1", "alb-1", "t1", true));
@@ -246,6 +252,9 @@ public final class SyncTest {
             check(r.serverIdentity.equals("http://nas:8096|u1"), "serverIdentity persisted");
             check(r.selectedLibraryIds.equals(List.of("lib-1", "lib-2")), "selectedLibraryIds persisted");
             check(!r.autoSyncOnStartup && r.autoPushNewPlaylists, "booleans persisted");
+            check(
+                    r.syncRecentAsPlaylist && r.autoSyncIntervalMinutes == 30 && !r.enableEmbyLyrics,
+                    "v0.3.1 options persisted");
             check(r.lastSyncEpochMs == 1730000000000L, "lastSyncEpochMs persisted");
             check(reloaded.findTrackByEmbyId("s1").lastSyncedFavorite(), "track baseline persisted");
             check(reloaded.findArtistByName("Hikaru Utada").coverTag().equals("atag-1"), "artist persisted");
@@ -329,7 +338,7 @@ public final class SyncTest {
             PlaylistRecord favPl = lib.playlists.get(favPlMap.spwPlaylistId());
             check(
                     favPl != null
-                            && favPl.title().equals(SyncStateStore.FAVORITES_PLAYLIST_TITLE)
+                            && favPl.title().equals(I18n.current().favoritesPlaylistTitle)
                             && favPl.trackIds().equals(List.of(s1SpwId)),
                     "Favorites playlist contains Emby favorite song s1");
             TrackRecord t1 = lib.tracks.get(s1SpwId);
@@ -421,11 +430,31 @@ public final class SyncTest {
 
             // 关闭红心歌单同步开关后，下次同步自动移除虚拟的「Emby 收藏」歌单
             store.snapshot().syncFavoritesAsPlaylist = false;
+            // 开启「Emby 最近新增」智能歌单，验证按 DateCreated 倒序创建且双向同步忽略其修改（只读）
+            store.snapshot().syncRecentAsPlaylist = true;
             engine.sync(client, msg -> {});
             check(
                     !store.snapshot().playlistsByEmbyId.containsKey(SyncStateStore.FAVORITES_PLAYLIST_ID),
                     "Favorites playlist cleanly removed when toggle disabled");
-            check(lib.playlists.containsKey("local-pl-1"), "Local playlist still intact after disabling favorites playlist");
+            SyncedPlaylist recentPlMap =
+                    store.snapshot().playlistsByEmbyId.get(SyncStateStore.RECENT_PLAYLIST_ID);
+            check(recentPlMap != null, "Recently Added smart playlist created");
+            PlaylistRecord recentPl = lib.playlists.get(recentPlMap.spwPlaylistId());
+            check(
+                    recentPl != null
+                            && recentPl.title().equals(I18n.current().recentPlaylistTitle)
+                            && !recentPl.trackIds().isEmpty(),
+                    "Recently Added smart playlist populated");
+            // 修改只读的「Emby 最近新增」歌单，双向同步应忽略（不向 Emby 发请求、不报错）
+            lib.removeTracksFromPlaylist(recentPl.id(), List.of(recentPl.trackIds().getFirst()));
+            check(watcher.pollOnce(client, msg -> {}) == 0, "Read-only Recent playlist ignored by bidirectional watcher");
+            // 关闭「Emby 最近新增」后下次同步自动清理
+            store.snapshot().syncRecentAsPlaylist = false;
+            engine.sync(client, msg -> {});
+            check(
+                    !store.snapshot().playlistsByEmbyId.containsKey(SyncStateStore.RECENT_PLAYLIST_ID),
+                    "Recently Added playlist removed when disabled");
+            check(lib.playlists.containsKey("local-pl-1"), "Local playlist still intact after disabling smart playlists");
 
             // 6. 一键清除已导入曲库
             engine.clearImportedLibrary(msg -> {});

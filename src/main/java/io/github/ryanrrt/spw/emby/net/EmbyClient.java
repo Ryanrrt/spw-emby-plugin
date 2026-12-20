@@ -1,5 +1,6 @@
 package io.github.ryanrrt.spw.emby.net;
 
+import io.github.ryanrrt.spw.emby.i18n.I18n;
 import io.github.ryanrrt.spw.emby.model.EmbyLyrics;
 import io.github.ryanrrt.spw.emby.model.EmbyModels;
 import io.github.ryanrrt.spw.emby.model.EmbyModels.*;
@@ -15,7 +16,7 @@ public final class EmbyClient implements AutoCloseable {
     public static final int PAGE_SIZE = 50;
     public static final int SYNC_PAGE_SIZE = 200;
     public static final String CLIENT_NAME = "SPW Emby";
-    public static final String CLIENT_VERSION = "0.3.0";
+    public static final String CLIENT_VERSION = "0.4.0";
 
     private final URI base;
     private final String deviceId;
@@ -63,7 +64,7 @@ public final class EmbyClient implements AutoCloseable {
             boolean allowHttp) {
         this(address, deviceId, allowHttp);
         if (userId == null || userId.isBlank() || accessToken == null || accessToken.isBlank())
-            throw new IllegalArgumentException("登录凭据不完整，请重新登录");
+            throw new IllegalArgumentException(I18n.current().errCredentialsIncomplete);
         this.userId = userId;
         this.username = username == null ? "" : username;
         this.accessToken = accessToken;
@@ -100,8 +101,7 @@ public final class EmbyClient implements AutoCloseable {
                                     + path)
                     .normalize();
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException(
-                    "服务器地址无效；请输入 HTTPS 地址（如 https://emby.example.com），局域网 HTTP 需勾选允许，且不要包含账号、查询参数或片段");
+            throw new IllegalArgumentException(I18n.current().errInvalidServerAddress);
         }
     }
 
@@ -165,7 +165,7 @@ public final class EmbyClient implements AutoCloseable {
     }
 
     private URL endpoint(String path, Map<String, String> params) throws IOException {
-        if (closed) throw new ApiException("连接已关闭，请重新连接");
+        if (closed) throw new ApiException(I18n.current().errConnectionClosedReconnect);
         String cleanPath = path.startsWith("/") ? path.substring(1) : path;
         StringBuilder url = new StringBuilder(base.toASCIIString()).append(cleanPath);
         if (params != null && !params.isEmpty()) {
@@ -205,7 +205,7 @@ public final class EmbyClient implements AutoCloseable {
         synchronized (this) {
             if (closed) {
                 c.disconnect();
-                throw new ApiException("连接已关闭");
+                throw new ApiException(I18n.current().errConnectionClosed);
             }
             connections.add(c);
         }
@@ -253,7 +253,7 @@ public final class EmbyClient implements AutoCloseable {
             try {
                 return Json.parse(new String(bytes, StandardCharsets.UTF_8));
             } catch (RuntimeException e) {
-                throw new ApiException("协议错误：服务器没有返回合法的 Emby JSON，请核对地址或反代路径");
+                throw new ApiException(I18n.current().errInvalidJsonResponse);
             }
         } catch (ApiException e) {
             throw e;
@@ -284,7 +284,8 @@ public final class EmbyClient implements AutoCloseable {
 
     /** 用户名与密码登录，换取 AccessToken 与 UserId。 */
     public AuthSession authenticate(String user, char[] password) throws IOException {
-        if (user == null || user.isBlank()) throw new IllegalArgumentException("请输入 Emby 用户名");
+        if (user == null || user.isBlank())
+            throw new IllegalArgumentException(I18n.current().errEnterUsername);
         if (password == null) password = new char[0];
         String body;
         try {
@@ -303,7 +304,7 @@ public final class EmbyClient implements AutoCloseable {
         String uname = Json.str(userObj, "Name");
         String sid = Json.str(res, "ServerId");
         if (token.isBlank() || uid.isBlank())
-            throw new ApiException("认证响应缺少令牌或用户 ID，请核对 Emby 服务器地址");
+            throw new ApiException(I18n.current().errAuthMissingToken);
         this.accessToken = token;
         this.userId = uid;
         this.username = uname.isBlank() ? user.trim() : uname;
@@ -319,7 +320,7 @@ public final class EmbyClient implements AutoCloseable {
                 Json.object(requestJson("GET", "Users/" + encodeSegment(userId), Map.of(), null));
         String uid = Json.str(userObj, "Id");
         String uname = Json.str(userObj, "Name");
-        if (uid.isBlank()) throw new ApiException("已保存的 Emby 会话已失效，请重新登录", 401);
+        if (uid.isBlank()) throw new ApiException(I18n.current().errSavedSessionExpired, 401);
         this.userId = uid;
         if (!uname.isBlank()) this.username = uname;
         loadPublicInfo();
@@ -328,7 +329,7 @@ public final class EmbyClient implements AutoCloseable {
 
     private void requireAuth() throws ApiException {
         if (userId == null || userId.isBlank() || accessToken == null || accessToken.isBlank())
-            throw new ApiException("尚未登录 Emby 账号", 401);
+            throw new ApiException(I18n.current().errNotLoggedIn, 401);
     }
 
     /** 获取用户可见的音乐媒体库列表。 */
@@ -534,7 +535,7 @@ public final class EmbyClient implements AutoCloseable {
             if (status != 200) throw httpError(status);
             String type = c.getContentType();
             if (type == null || !type.toLowerCase(Locale.ROOT).startsWith("image/"))
-                throw new ApiException("封面不可用");
+                throw new ApiException(I18n.current().errCoverUnavailable);
             try (InputStream in = c.getInputStream()) {
                 return readBounded(in, 4 * 1024 * 1024);
             }
@@ -777,6 +778,25 @@ public final class EmbyClient implements AutoCloseable {
         return Json.objects(root.get("Items")).stream().map(Song::from).toList();
     }
 
+    /** 按入库时间倒序拉取最近新增的音频曲目（供「Emby 最近新增」智能歌单）。 */
+    public List<Song> recentSongs(String libraryId, int limit) throws IOException {
+        requireAuth();
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("IncludeItemTypes", "Audio");
+        params.put("Recursive", "true");
+        params.put("SortBy", "DateCreated");
+        params.put("SortOrder", "Descending");
+        params.put("StartIndex", "0");
+        params.put("Limit", Integer.toString(limit > 0 ? limit : 50));
+        params.put("Fields", "MediaSources,UserData,DateCreated");
+        if (libraryId != null && !libraryId.isBlank()) params.put("ParentId", libraryId);
+        Map<String, Object> root =
+                Json.object(
+                        requestJson(
+                                "GET", "Users/" + encodeSegment(userId) + "/Items", params, null));
+        return Json.objects(root.get("Items")).stream().map(Song::from).toList();
+    }
+
     /** 按单曲 ID 获取详情，供重启后按需播放或刷新封面/歌词。 */
     public Song songById(String songId) throws IOException {
         requireAuth();
@@ -844,7 +864,8 @@ public final class EmbyClient implements AutoCloseable {
     /** 在 Emby 服务端新建音频歌单并返回新建歌单的 Emby ID。 */
     public String createPlaylist(String name, List<String> songIds) throws IOException {
         requireAuth();
-        if (name == null || name.isBlank()) throw new IllegalArgumentException("歌单名称不能为空");
+        if (name == null || name.isBlank())
+            throw new IllegalArgumentException(I18n.current().errPlaylistNameEmpty);
         Map<String, String> params = new LinkedHashMap<>();
         params.put("Name", name.trim());
         params.put("UserId", userId);
@@ -854,7 +875,7 @@ public final class EmbyClient implements AutoCloseable {
         }
         Map<String, Object> res = Json.object(requestJson("POST", "Playlists", params, "{}"));
         String id = Json.str(res, "Id");
-        if (id.isBlank()) throw new ApiException("Emby 创建歌单未返回 ID");
+        if (id.isBlank()) throw new ApiException(I18n.current().errCreatePlaylistNoId);
         return id;
     }
 
@@ -883,24 +904,24 @@ public final class EmbyClient implements AutoCloseable {
 
     public static byte[] readBounded(InputStream in, int limit) throws IOException {
         byte[] b = in.readNBytes(limit + 1);
-        if (b.length > limit) throw new ApiException("服务器响应过大");
+        if (b.length > limit) throw new ApiException(I18n.current().errResponseTooLarge);
         return b;
     }
 
     public static ApiException httpError(int status) {
         return new ApiException(
                 status == 401 || status == 403
-                        ? "认证失败或会话已过期，请检查用户名/密码或重新登录（HTTP " + status + "）"
-                        : "服务器返回 HTTP " + status + "，请核对 Emby 地址、资源和服务器状态",
+                        ? I18n.current().errHttpAuth(status)
+                        : I18n.current().errHttpGeneric(status),
                 status);
     }
 
     public static ApiException connectionError(IOException e) {
         if (e instanceof ApiException a) return a;
         if (e instanceof javax.net.ssl.SSLException)
-            return new ApiException("TLS 校验失败：请检查服务器证书和系统时间");
-        if (e instanceof SocketTimeoutException) return new ApiException("连接或读取超时，请检查网络后重试");
-        return new ApiException("无法连接或读取中断，请检查 Emby 服务器地址及网络后重试");
+            return new ApiException(I18n.current().errTlsFailed);
+        if (e instanceof SocketTimeoutException) return new ApiException(I18n.current().errTimeout);
+        return new ApiException(I18n.current().errConnectionInterrupted);
     }
 
     @Override

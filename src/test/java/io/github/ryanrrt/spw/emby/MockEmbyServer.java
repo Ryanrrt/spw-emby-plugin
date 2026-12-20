@@ -23,14 +23,26 @@ public final class MockEmbyServer implements AutoCloseable {
         public String album;
         public boolean favorite;
         public String coverTag;
+        public String dateCreated;
 
         public MockSong(String id, String title, String artist, String album, boolean favorite) {
+            this(id, title, artist, album, favorite, "2026-01-01T00:00:00Z");
+        }
+
+        public MockSong(
+                String id,
+                String title,
+                String artist,
+                String album,
+                boolean favorite,
+                String dateCreated) {
             this.id = id;
             this.title = title;
             this.artist = artist;
             this.album = album;
             this.favorite = favorite;
             this.coverTag = "t-alb1";
+            this.dateCreated = dateCreated;
         }
     }
 
@@ -124,10 +136,10 @@ public final class MockEmbyServer implements AutoCloseable {
     }
 
     private void seedDefaultData() {
-        addSong(new MockSong("s1", "First Love", "Hikaru Utada", "First Love", true));
-        addSong(new MockSong("s2", "Automatic", "Hikaru Utada", "First Love", false));
-        addSong(new MockSong("s3", "Distance", "Hikaru Utada", "First Love", false));
-        addSong(new MockSong("s4", "Instrumental", "Keiichi Okabe", "NieR OST", false));
+        addSong(new MockSong("s1", "First Love", "Hikaru Utada", "First Love", true, "2026-01-01T00:00:00Z"));
+        addSong(new MockSong("s2", "Automatic", "Hikaru Utada", "First Love", false, "2026-01-02T00:00:00Z"));
+        addSong(new MockSong("s3", "Distance", "Hikaru Utada", "First Love", false, "2026-01-03T00:00:00Z"));
+        addSong(new MockSong("s4", "Instrumental", "Keiichi Okabe", "NieR OST", false, "2026-01-04T00:00:00Z"));
 
         artists.put(
                 "art-1",
@@ -462,7 +474,14 @@ public final class MockEmbyServer implements AutoCloseable {
             sendJson(ex, 200, songsArrayJson(matched));
             return;
         }
-        List<MockSong> all = songOrder.stream().map(songs::get).filter(Objects::nonNull).toList();
+        List<MockSong> all = new ArrayList<>(songOrder.stream().map(songs::get).filter(Objects::nonNull).toList());
+        String sortBy = query.getOrDefault("SortBy", "");
+        String sortOrder = query.getOrDefault("SortOrder", "");
+        if ("DateCreated".equalsIgnoreCase(sortBy) && "Descending".equalsIgnoreCase(sortOrder)) {
+            all.sort(Comparator.comparing((MockSong ms) -> ms.dateCreated).reversed());
+        }
+        int limit = Integer.parseInt(query.getOrDefault("Limit", "500"));
+        if (all.size() > limit) all = all.subList(0, limit);
         sendJson(ex, 200, songsArrayJson(all));
     }
 
@@ -492,7 +511,9 @@ public final class MockEmbyServer implements AutoCloseable {
                 .append(Json.quote(s.album))
                 .append(",\"AlbumId\":\"alb-1\",\"AlbumPrimaryImageTag\":")
                 .append(Json.quote(s.coverTag))
-                .append(",\"Genres\":[\"J-Pop\"],\"ProductionYear\":1999,\"ParentIndexNumber\":1,\"IndexNumber\":")
+                .append(",\"Genres\":[\"J-Pop\"],\"ProductionYear\":1999,\"DateCreated\":")
+                .append(Json.quote(s.dateCreated))
+                .append(",\"ParentIndexNumber\":1,\"IndexNumber\":")
                 .append(numPart)
                 .append(",\"RunTimeTicks\":2580000000,\"MediaSources\":[{\"Id\":\"ms-")
                 .append(numPart)

@@ -1,6 +1,7 @@
 package io.github.ryanrrt.spw.emby
 
 import com.xuncorp.spw.workshop.api.*
+import io.github.ryanrrt.spw.emby.i18n.I18n
 import java.lang.reflect.Proxy
 
 /** 独立测试进程模拟宿主注入；产品代码不得修改 WorkshopApi.instance。 */
@@ -22,7 +23,7 @@ object PermissionLifecycleTest {
         val ui =
             object : WorkshopApi.Ui {
                 override fun toast(text: String, type: WorkshopApi.Ui.ToastType) {
-                    check(text.contains("允许修改应用行为与界面"))
+                    check(text == I18n.current().permissionHelpToast)
                     check(type == WorkshopApi.Ui.ToastType.Warning)
                     warnings++
                 }

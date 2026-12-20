@@ -1,6 +1,7 @@
 package io.github.ryanrrt.spw.emby;
 
 import io.github.ryanrrt.spw.emby.host.HostAdapter;
+import io.github.ryanrrt.spw.emby.i18n.I18n;
 import io.github.ryanrrt.spw.emby.model.EmbyLyrics;
 import io.github.ryanrrt.spw.emby.model.EmbyModels;
 import io.github.ryanrrt.spw.emby.net.EmbyClient;
@@ -278,11 +279,12 @@ public final class CoreTest {
             check(fetched.await(5, TimeUnit.SECONDS), "Songs loaded");
 
             CountDownLatch played = new CountDownLatch(1);
+            String expectedSubmit = I18n.current().statusQueueSubmitted(songs.size());
             session.play(
                     songs,
                     0,
                     status -> {
-                        if (status.contains("已提交")) played.countDown();
+                        if (status.equals(expectedSubmit)) played.countDown();
                     });
             check(played.await(5, TimeUnit.SECONDS), "Queue submitted");
 
@@ -310,6 +312,14 @@ public final class CoreTest {
             check(
                     extLyrics4 == null,
                     "Extension returns null when Emby has no lyrics so other SPW lyrics plugins take over");
+
+            // Disabling Emby lyrics toggle delegates 100% to SPW / third-party lyrics plugins
+            session.syncStore().snapshot().enableEmbyLyrics = false;
+            session.clearLyricsCache();
+            check(
+                    session.loadLyricsForExtension(s1Url) == null,
+                    "Extension returns null when enableEmbyLyrics is false");
+            session.syncStore().snapshot().enableEmbyLyrics = true;
         } finally {
             try (var files = Files.walk(tempDir)) {
                 files.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());

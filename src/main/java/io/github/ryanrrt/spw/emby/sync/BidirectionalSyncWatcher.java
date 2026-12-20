@@ -1,5 +1,6 @@
 package io.github.ryanrrt.spw.emby.sync;
 
+import io.github.ryanrrt.spw.emby.i18n.I18n;
 import io.github.ryanrrt.spw.emby.model.EmbyModels.Song;
 import io.github.ryanrrt.spw.emby.model.EmbyUri;
 import io.github.ryanrrt.spw.emby.net.EmbyClient;
@@ -104,7 +105,7 @@ public final class BidirectionalSyncWatcher {
                         pushNewPlaylistLocked(client, pl, st);
                         pushed++;
                         dirty = true;
-                        notice.accept("已将新建歌单「" + pl.title() + "」同步到 Emby");
+                        notice.accept(I18n.current().noticeAutoPushedPlaylist(pl.title()));
                     }
                 }
             }
@@ -121,13 +122,13 @@ public final class BidirectionalSyncWatcher {
             for (PlaylistRecord pl : library.readAllPlaylists()) {
                 if (!pl.id().equals(spwPlaylistId)) continue;
                 if (st.playlistsBySpwId.containsKey(pl.id())) {
-                    return "歌单「" + pl.title() + "」已与 Emby 关联";
+                    return I18n.current().playlistAlreadyLinked(pl.title());
                 }
                 pushNewPlaylistLocked(client, pl, st);
                 store.save();
-                return "已将歌单「" + pl.title() + "」同步到 Emby";
+                return I18n.current().playlistPushed(pl.title());
             }
-            throw new IllegalArgumentException("未找到指定的 SPW 歌单");
+            throw new IllegalArgumentException(I18n.current().errPlaylistNotFound);
         }
     }
 
@@ -142,7 +143,8 @@ public final class BidirectionalSyncWatcher {
                 syncedTrackIds.add(tid);
             }
         }
-        if (songIds.isEmpty()) throw new IllegalArgumentException("歌单中不包含 Emby 歌曲，无法推送");
+        if (songIds.isEmpty())
+            throw new IllegalArgumentException(I18n.current().errPlaylistNoEmbySongs);
         String embyId = client.createPlaylist(pl.title(), songIds);
         Map<String, String> entryMap = fetchEntryIds(client, embyId);
         st.putPlaylist(
@@ -152,6 +154,10 @@ public final class BidirectionalSyncWatcher {
     private int syncPlaylistDiff(
             EmbyClient client, PlaylistRecord pl, SyncedPlaylist synced, State st)
             throws Exception {
+        // 「Emby 最近新增」为只读智能歌单，不向 Emby 写回变更。
+        if (SyncStateStore.RECENT_PLAYLIST_ID.equals(synced.embyPlaylistId())) {
+            return 0;
+        }
         List<String> currentEmbyTrackIds =
                 pl.trackIds().stream().filter(st.tracksBySpwId::containsKey).toList();
         Set<String> currentSet = new LinkedHashSet<>(currentEmbyTrackIds);

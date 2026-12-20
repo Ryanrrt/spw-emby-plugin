@@ -1,6 +1,7 @@
 package io.github.ryanrrt.spw.emby;
 
 import io.github.ryanrrt.spw.emby.host.HostAdapter;
+import io.github.ryanrrt.spw.emby.i18n.I18n;
 import io.github.ryanrrt.spw.emby.model.EmbyModels.AuthSession;
 import io.github.ryanrrt.spw.emby.model.EmbyModels.Song;
 import io.github.ryanrrt.spw.emby.model.EmbyUri;
@@ -20,6 +21,8 @@ import javax.swing.SwingUtilities;
 
 /** 账户代次隔离迟到结果；统一协调 Emby 连接、原生曲库同步、封面 Hook、歌词扩展与播放上报。 */
 public final class AppSession implements AutoCloseable {
+    public static final long AUDIO_CACHE_CAPACITY = 512L * 1024 * 1024;
+
     private final HostAdapter host;
     private final AudioCache cache;
     private final ArtworkCache artworkCache;
@@ -62,8 +65,9 @@ public final class AppSession implements AutoCloseable {
     private volatile EmbyClient client, pending;
     private volatile LoopbackServer streams;
     private volatile boolean closed;
-    private volatile String compatibility = "正在检查宿主兼容性";
+    private volatile String compatibility = I18n.current().compatChecking;
     private Consumer<String> notices = s -> {};
+    private volatile Runnable syncStateListener = () -> {};
 
     public AppSession(HostAdapter host, Path cachePath) throws Exception {
         this(host, cachePath, cachePath.resolveSibling("artwork-cache"), cachePath.getParent(), null);
@@ -77,7 +81,7 @@ public final class AppSession implements AutoCloseable {
             NativeLibraryPort nativeLibrary)
             throws Exception {
         this.host = host;
-        this.cache = new AudioCache(audioCachePath, 512L * 1024 * 1024);
+        this.cache = new AudioCache(audioCachePath, AUDIO_CACHE_CAPACITY);
         this.artworkCache = new ArtworkCache(artworkCachePath, ArtworkCache.DEFAULT_CAPACITY);
         this.stateDir = stateDir;
         this.syncStore = new SyncStateStore(stateDir);
@@ -95,10 +99,10 @@ public final class AppSession implements AutoCloseable {
                         host.check();
                         compatibility =
                                 nativeLibrary != null
-                                        ? "SPW 原生播放与曲库同步能力检查通过"
-                                        : "SPW 原生播放能力检查通过（原生曲库桥接不可用）";
+                                        ? I18n.current().compatAllReady
+                                        : I18n.current().compatPlaybackOnly;
                     } catch (Exception | LinkageError e) {
-                        compatibility = "原生播放不可用：" + safe(e);
+                        compatibility = I18n.current().compatUnavailable(safe(e));
                     }
                     notice(compatibility);
                 });
@@ -107,6 +111,10 @@ public final class AppSession implements AutoCloseable {
         if (bidirectionalWatcher != null) {
             biSyncScheduler.scheduleWithFixedDelay(
                     this::pollBidirectional, 4, 4, TimeUnit.SECONDS);
+        }
+        if (syncEngine != null) {
+            biSyncScheduler.scheduleWithFixedDelay(
+                    this::maybeRunScheduledSync, 60, 60, TimeUnit.SECONDS);
         }
     }
 
@@ -228,6 +236,7 @@ public final class AppSession implements AutoCloseable {
      */
     public String loadLyricsForExtension(String location) {
         if (closed || location == null || location.isBlank()) return null;
+        if (!syncStore.snapshot().enableEmbyLyrics) return null;
         EmbyClient current = client;
         if (current == null) return null;
         LoopbackServer server = streams;
@@ -259,10 +268,41 @@ public final class AppSession implements AutoCloseable {
             int count = bidirectionalWatcher.pollOnce(current, this::notice);
             if (count > 0) {
                 System.out.println("[SPW Emby] Bidirectional sync pushed " + count + " change(s)");
+                notifySyncStateChanged();
             }
         } catch (Exception e) {
             System.err.println("[SPW Emby] Bidirectional sync poll failed: " + e.getMessage());
         }
+    }
+
+    private void maybeRunScheduledSync() {
+        if (closed || syncEngine == null || syncEngine.isSyncing()) return;
+        EmbyClient current = client;
+        if (current == null) return;
+        int intervalMinutes;
+        long lastSync;
+        synchronized (syncStore) {
+            State st = syncStore.snapshot();
+            intervalMinutes = st.autoSyncIntervalMinutes;
+            lastSync = st.lastSyncEpochMs;
+        }
+        if (intervalMinutes <= 0 || lastSync <= 0L) return;
+        if (System.currentTimeMillis() - lastSync < intervalMinutes * 60_000L) return;
+        long generation = epoch.get();
+        syncWorker.execute(
+                () -> {
+                    if (closed || epoch.get() != generation || client != current) return;
+                    if (syncEngine.isSyncing()) return;
+                    try {
+                        SyncSummary summary = syncEngine.sync(current, msg -> {});
+                        if (!closed && epoch.get() == generation) {
+                            notifySyncStateChanged();
+                            notice(summary.message());
+                        }
+                    } catch (Exception | LinkageError e) {
+                        recordError("scheduledSync", e);
+                    }
+                });
     }
 
     private synchronized void refreshPlayback() {
@@ -337,7 +377,7 @@ public final class AppSession implements AutoCloseable {
         if (closed || generation != epoch.get() || reportingWarning) return;
         reportingWarning = true;
         System.err.println("[SPW Emby] Playback reporting failed; audio playback is unaffected");
-        notice("Emby 播放状态上报失败，音频播放不受影响");
+        notice(I18n.current().noticeReportingFailed);
     }
 
     private synchronized void refreshMetadata() {
@@ -366,11 +406,12 @@ public final class AppSession implements AutoCloseable {
             if (metadataRequest != null && !metadataRequest.isDone()) return;
             EmbyClient current = client;
             long generation = epoch.get();
+            boolean lyricsEnabled = syncStore.snapshot().enableEmbyLyrics;
             metadataRequest =
                     network.submit(
                             () -> {
                                 byte[] cover = null;
-                                String lyrics = lyricsCache.get(url);
+                                String lyrics = lyricsEnabled ? lyricsCache.get(url) : "";
                                 try {
                                     if (song.hasCover()) {
                                         String key =
@@ -391,7 +432,7 @@ public final class AppSession implements AutoCloseable {
                                 } catch (Exception e) {
                                     System.err.println("[SPW Emby] Native cover fetch failed");
                                 }
-                                if (lyrics == null) {
+                                if (lyricsEnabled && lyrics == null) {
                                     try {
                                         lyrics = current.lyrics(song);
                                     } catch (Exception e) {
@@ -402,7 +443,7 @@ public final class AppSession implements AutoCloseable {
                                         lyricsCache.put(url, lyrics);
                                     }
                                 }
-                                final String finalLyrics = lyrics;
+                                final String finalLyrics = lyrics == null ? "" : lyrics;
                                 synchronized (AppSession.this) {
                                     if (closed || epoch.get() != generation) return;
                                     metadata.put(url, new NativeMetadata(cover, finalLyrics));
@@ -414,7 +455,7 @@ public final class AppSession implements AutoCloseable {
             System.err.println(
                     "[SPW Emby] Native metadata update failed: " + e.getClass().getSimpleName());
             queueSongs.clear();
-            notice("原生封面或歌词接入失败，音频播放不受影响");
+            notice(I18n.current().noticeMetadataFailed);
         }
     }
 
@@ -426,6 +467,23 @@ public final class AppSession implements AutoCloseable {
 
     public void onNotice(Consumer<String> listener) {
         notices = listener;
+    }
+
+    public void onSyncStateChanged(Runnable listener) {
+        syncStateListener = listener == null ? () -> {} : listener;
+    }
+
+    private void notifySyncStateChanged() {
+        SwingUtilities.invokeLater(
+                () -> {
+                    if (!closed) syncStateListener.run();
+                });
+    }
+
+    public synchronized void clearLyricsCache() {
+        lyricsCache.clear();
+        metadata.clear();
+        metadataPublished = null;
     }
 
     private void notice(String text) {
@@ -449,6 +507,22 @@ public final class AppSession implements AutoCloseable {
 
     public long cacheBytes() {
         return cache.size();
+    }
+
+    public long audioCacheBytes() {
+        return cache.size();
+    }
+
+    public long audioCacheCapacityBytes() {
+        return AUDIO_CACHE_CAPACITY;
+    }
+
+    public long artworkCacheBytes() {
+        return artworkCache.sizeBytes();
+    }
+
+    public long artworkCacheCapacityBytes() {
+        return artworkCache.capacityBytes();
     }
 
     private void activateStreamResolver(long generation) {
@@ -579,11 +653,11 @@ public final class AppSession implements AutoCloseable {
         EmbyClient current = client;
         long generation = epoch.get();
         if (closed || current == null) {
-            failure.accept("请先连接 Emby 服务器");
+            failure.accept(I18n.current().errConnectFirst);
             return;
         }
         if (syncEngine == null) {
-            failure.accept("当前 SPW 版本的原生曲库桥接不可用");
+            failure.accept(I18n.current().errBridgeUnavailable);
             return;
         }
         syncWorker.execute(
@@ -596,7 +670,9 @@ public final class AppSession implements AutoCloseable {
                         deliver(generation, () -> success.accept(summary));
                     } catch (Exception | LinkageError e) {
                         recordError("syncNow", e);
-                        deliver(generation, () -> failure.accept("同步失败：" + safe(e)));
+                        deliver(
+                                generation,
+                                () -> failure.accept(I18n.current().errSyncFailed(safe(e))));
                     }
                 });
     }
@@ -605,7 +681,7 @@ public final class AppSession implements AutoCloseable {
     public void clearImportedLibrary(
             Consumer<String> progress, Runnable success, Consumer<String> failure) {
         if (syncEngine == null) {
-            failure.accept("当前 SPW 版本的原生曲库桥接不可用");
+            failure.accept(I18n.current().errBridgeUnavailable);
             return;
         }
         long generation = epoch.get();
@@ -617,7 +693,9 @@ public final class AppSession implements AutoCloseable {
                         deliver(generation, success);
                     } catch (Exception | LinkageError e) {
                         recordError("clearImportedLibrary", e);
-                        deliver(generation, () -> failure.accept("清理失败：" + safe(e)));
+                        deliver(
+                                generation,
+                                () -> failure.accept(I18n.current().errClearFailed(safe(e))));
                     }
                 });
     }
@@ -654,7 +732,7 @@ public final class AppSession implements AutoCloseable {
         EmbyClient current = client;
         long generation = epoch.get();
         if (closed || current == null || bidirectionalWatcher == null) {
-            failure.accept("请先连接 Emby 服务器");
+            failure.accept(I18n.current().errConnectFirst);
             return;
         }
         syncWorker.execute(
@@ -664,7 +742,9 @@ public final class AppSession implements AutoCloseable {
                         deliver(generation, () -> success.accept(msg));
                     } catch (Exception e) {
                         recordError("pushPlaylistToEmby", e);
-                        deliver(generation, () -> failure.accept("推送失败：" + safe(e)));
+                        deliver(
+                                generation,
+                                () -> failure.accept(I18n.current().errPushFailed(safe(e))));
                     }
                 });
     }
@@ -734,7 +814,7 @@ public final class AppSession implements AutoCloseable {
         try {
             cache.clear();
         } catch (Exception e) {
-            notice("缓存清理失败，请检查磁盘权限");
+            notice(I18n.current().noticeCacheClearFailed);
         }
     }
 
@@ -747,7 +827,7 @@ public final class AppSession implements AutoCloseable {
         EmbyClient current = client;
         long generation = epoch.get();
         if (closed || current == null) {
-            failure.accept("请先连接 Emby 服务器");
+            failure.accept(I18n.current().errConnectFirst);
             return CompletableFuture.completedFuture(null);
         }
         return network.submit(
@@ -773,11 +853,11 @@ public final class AppSession implements AutoCloseable {
         LoopbackServer server = streams;
         long generation = epoch.get();
         if (current == null || server == null) {
-            status.accept("请先连接 Emby 服务器");
+            status.accept(I18n.current().errConnectFirst);
             return;
         }
         List<Song> snapshot = List.copyOf(songs);
-        status.accept("正在提交原生播放队列…");
+        status.accept(I18n.current().statusSubmittingQueue);
         hostWorker.execute(
                 () -> {
                     synchronized (AppSession.this) {
@@ -806,11 +886,12 @@ public final class AppSession implements AutoCloseable {
                                     generation,
                                     () ->
                                             status.accept(
-                                                    "已提交 SPW 原生队列（"
-                                                            + snapshot.size()
-                                                            + " 首）；请在原生播放栏控制播放"));
+                                                    I18n.current()
+                                                            .statusQueueSubmitted(snapshot.size())));
                         } catch (Exception | LinkageError e) {
-                            deliver(generation, () -> status.accept("播放失败：" + safe(e)));
+                            deliver(
+                                    generation,
+                                    () -> status.accept(I18n.current().errPlayFailed(safe(e))));
                         }
                     }
                 });
@@ -822,10 +903,11 @@ public final class AppSession implements AutoCloseable {
                     try {
                         cache.clear();
                         artworkCache.clear();
-                        notice("音频与封面缓存已清理");
-                        deliver(epoch.get(), () -> result.accept("音频与封面缓存已清理"));
+                        String clearedMsg = I18n.current().noticeCacheCleared;
+                        notice(clearedMsg);
+                        deliver(epoch.get(), () -> result.accept(clearedMsg));
                     } catch (Exception e) {
-                        notice("缓存清理失败，请检查磁盘权限");
+                        notice(I18n.current().noticeCacheClearFailed);
                     }
                 });
     }
@@ -857,7 +939,7 @@ public final class AppSession implements AutoCloseable {
                 || error instanceof IllegalStateException) return error.getMessage();
         if (error instanceof java.io.IOException e)
             return EmbyClient.connectionError(e).getMessage();
-        return "操作失败（" + error.getClass().getSimpleName() + "），请检查宿主版本或重试";
+        return I18n.current().errGenericOperation(error.getClass().getSimpleName());
     }
 
     @Override

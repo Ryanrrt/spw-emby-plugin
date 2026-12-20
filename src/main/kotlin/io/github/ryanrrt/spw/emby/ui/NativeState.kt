@@ -3,6 +3,7 @@ package io.github.ryanrrt.spw.emby.ui
 import androidx.compose.runtime.*
 import io.github.ryanrrt.spw.emby.AppSession
 import io.github.ryanrrt.spw.emby.credentials.CredentialStore
+import io.github.ryanrrt.spw.emby.i18n.I18n
 import io.github.ryanrrt.spw.emby.model.EmbyModels
 import io.github.ryanrrt.spw.emby.net.EmbyClient
 import io.github.ryanrrt.spw.emby.sync.NativeLibraryPort
@@ -11,7 +12,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
-/** 页面状态与 IO 分离；支持原生曲库同步控制台、双向同步设置、歌单推送与在线快览。 */
+/** 页面状态与 IO 分离；支持原生曲库同步控制台、双向同步设置、定时增量同步、歌词开关、缓存可视化与在线快览。 */
 class NativeState(val session: AppSession, private val store: CredentialStore) : AutoCloseable {
     var address by mutableStateOf("")
     var username by mutableStateOf("")
@@ -21,15 +22,16 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
     var query by mutableStateOf("")
     var error by mutableStateOf(false)
     var credentialError by mutableStateOf(false)
+    var credentialSaving by mutableStateOf(false)
     var accountExpanded by mutableStateOf(false)
     var restoring by mutableStateOf(true)
-    var credentialStatus by mutableStateOf("仅保存 Windows DPAPI 加密会话令牌，不保存明文密码。")
-    var selectionTitle by mutableStateOf("选择专辑查看歌曲")
+    var credentialOverride by mutableStateOf<String?>(null)
+    var customSelectionTitle by mutableStateOf<String?>(null)
     var selectedCollectionId by mutableStateOf("")
     val showAccount: Boolean
         get() = !restoring && (!connected || accountExpanded)
 
-    var status by mutableStateOf("请输入 Emby 服务器地址和账号，登录后将使用 Windows 加密保存会话。")
+    var statusOverride by mutableStateOf<String?>(null)
     var busy by mutableStateOf(false)
     var connected by mutableStateOf(false)
     var showQuickBrowse by mutableStateOf(false)
@@ -42,22 +44,31 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
     var selected by mutableStateOf(-1)
     var more by mutableStateOf(false)
 
-    // v0.2 原生曲库同步控制台状态
+    // 原生曲库同步控制台状态
     var syncing by mutableStateOf(false)
     var syncError by mutableStateOf(false)
-    var syncStatus by mutableStateOf("连接 Emby 后可将曲库、艺术家头图与歌单直接同步到 SPW 原生曲库。")
+    var syncOverride by mutableStateOf<String?>(null)
     var syncedTracksCount by mutableStateOf(0)
     var syncedArtistsCount by mutableStateOf(0)
     var syncedPlaylistsCount by mutableStateOf(0)
     var lastSyncEpochMs by mutableStateOf(0L)
     var autoSyncOnStartup by mutableStateOf(true)
+    var autoSyncIntervalMinutes by mutableStateOf(0)
     var syncArtistCovers by mutableStateOf(true)
     var syncFavoritesAsPlaylist by mutableStateOf(true)
+    var syncRecentAsPlaylist by mutableStateOf(false)
+    var enableEmbyLyrics by mutableStateOf(true)
     var bidirectionalSync by mutableStateOf(true)
     var autoPushNewPlaylists by mutableStateOf(false)
     var selectedSyncLibraryIds by mutableStateOf<Set<String>>(emptySet())
     var pushablePlaylists by mutableStateOf<List<NativeLibraryPort.PlaylistRecord>>(emptyList())
     var pushingPlaylistId by mutableStateOf("")
+
+    // 磁盘缓存占用统计
+    var audioCacheBytes by mutableStateOf(0L)
+    var artworkCacheBytes by mutableStateOf(0L)
+    val audioCacheCapacityBytes: Long = session.audioCacheCapacityBytes()
+    val artworkCacheCapacityBytes: Long = session.artworkCacheCapacityBytes()
 
     private var deviceId = UUID.randomUUID().toString()
     private var offset = 0
@@ -73,12 +84,17 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
 
     init {
         refreshSyncSnapshot()
+        refreshCacheStats()
         session.onNotice { msg ->
             if (msg != session.compatibility()) {
-                status = msg
-                if (msg.contains("双向同步") || msg.contains("Emby") && msg.contains("同步")) {
-                    refreshSyncSnapshot()
-                }
+                statusOverride = msg
+            }
+        }
+        session.onSyncStateChanged {
+            if (!closed) {
+                refreshSyncSnapshot()
+                refreshCacheStats()
+                refreshPushablePlaylists()
             }
         }
         val initial = synchronized(account) { generation }
@@ -109,12 +125,60 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
                     if (!closed && generation == initial) {
                         error = true
                         credentialError = true
-                        status = "无法恢复加密凭据，请重新登录 Emby。"
-                        credentialStatus = "加密凭据恢复失败，请重新输入账号密码。"
+                        statusOverride = I18n.current().statusCredRestoreFailed
+                        credentialOverride = I18n.current().credentialRestoreFailed
                     }
                 }
             } finally {
                 synchronized(account) { if (!closed && !busy) restoring = false }
+            }
+        }
+    }
+
+    fun displayStatus(t: I18n.Strings): String {
+        val current = statusOverride
+        if (current != null) return current
+        return if (connected) t.statusConnected(serverSummary) else t.statusWelcome
+    }
+
+    fun displayCredentialStatus(t: I18n.Strings): String =
+        credentialOverride ?: t.credentialDefaultHint
+
+    fun displaySyncStatus(t: I18n.Strings): String = syncOverride ?: t.syncDefaultHint
+
+    fun displaySelectionTitle(t: I18n.Strings): String {
+        val custom = customSelectionTitle
+        if (custom != null) return custom
+        return when (mode) {
+            "playlists" -> t.selectPlaylistHint
+            "artists" -> t.selectArtistHint
+            "favorites" -> t.tabFavorites
+            "search" -> t.searchTitle(searchTerm)
+            else -> t.selectAlbumHint
+        }
+    }
+
+    fun refreshCacheStats() {
+        if (closed) return
+        try {
+            secrets.execute {
+                if (closed) return@execute
+                val audio = session.audioCacheBytes()
+                val art = session.artworkCacheBytes()
+                if (!closed) {
+                    audioCacheBytes = audio
+                    artworkCacheBytes = art
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun clearCache() {
+        session.clearCache { msg ->
+            if (!closed) {
+                statusOverride = msg
+                refreshCacheStats()
             }
         }
     }
@@ -128,8 +192,11 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
             syncedPlaylistsCount = st.playlistsBySpwId.size
             lastSyncEpochMs = st.lastSyncEpochMs
             autoSyncOnStartup = st.autoSyncOnStartup
+            autoSyncIntervalMinutes = st.autoSyncIntervalMinutes
             syncArtistCovers = st.syncArtistCovers
             syncFavoritesAsPlaylist = st.syncFavoritesAsPlaylist
+            syncRecentAsPlaylist = st.syncRecentAsPlaylist
+            enableEmbyLyrics = st.enableEmbyLyrics
             bidirectionalSync = st.bidirectionalSync
             autoPushNewPlaylists = st.autoPushNewPlaylists
             selectedSyncLibraryIds = st.selectedLibraryIds.toSet()
@@ -147,7 +214,7 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
             syncError = false
         } catch (e: Exception) {
             syncError = true
-            syncStatus = "同步配置保存失败，请检查磁盘权限。"
+            syncOverride = I18n.current().syncConfigSaveFailed
         }
     }
 
@@ -168,12 +235,26 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
         updateSyncConfig { it.autoSyncOnStartup = enabled }
     }
 
+    fun setAutoSyncIntervalOption(minutes: Int) {
+        val normalized = if (minutes == 30 || minutes == 60) minutes else 0
+        updateSyncConfig { it.autoSyncIntervalMinutes = normalized }
+    }
+
     fun setSyncArtistCoversOption(enabled: Boolean) {
         updateSyncConfig { it.syncArtistCovers = enabled }
     }
 
     fun setSyncFavoritesAsPlaylistOption(enabled: Boolean) {
         updateSyncConfig { it.syncFavoritesAsPlaylist = enabled }
+    }
+
+    fun setSyncRecentAsPlaylistOption(enabled: Boolean) {
+        updateSyncConfig { it.syncRecentAsPlaylist = enabled }
+    }
+
+    fun setEnableEmbyLyricsOption(enabled: Boolean) {
+        updateSyncConfig { it.enableEmbyLyrics = enabled }
+        session.clearLyricsCache()
     }
 
     fun setBidirectionalSyncOption(enabled: Boolean) {
@@ -185,32 +266,34 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
     }
 
     fun syncNow(automatic: Boolean = false) {
+        val t = I18n.current()
         if (!connected) {
             syncError = true
-            syncStatus = "请先连接 Emby 服务器"
+            syncOverride = t.errConnectFirst
             return
         }
         if (!session.librarySyncAvailable()) {
             syncError = true
-            syncStatus = "当前 SPW 版本的原生曲库桥接不可用，仍可使用「在线快览」播放。"
+            syncOverride = t.syncBridgeUnavailableBrowseHint
             return
         }
         if (syncing) return
         syncing = true
         syncError = false
-        syncStatus = if (automatic) "启动自动同步中…" else "正在开始 Emby → SPW 原生曲库同步…"
+        syncOverride = if (automatic) t.syncStartingAuto else t.syncStartingManual
         session.syncNow(
             { progress ->
-                if (!closed) syncStatus = progress
+                if (!closed) syncOverride = progress
             },
             { summary ->
                 if (!closed) {
                     syncing = false
                     syncError = false
                     refreshSyncSnapshot()
+                    refreshCacheStats()
                     val msg = summary.message()
-                    syncStatus = msg
-                    status = msg
+                    syncOverride = msg
+                    statusOverride = msg
                     refreshPushablePlaylists()
                 }
             },
@@ -218,8 +301,8 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
                 if (!closed) {
                     syncing = false
                     syncError = true
-                    syncStatus = err
-                    status = err
+                    syncOverride = err
+                    statusOverride = err
                 }
             },
         )
@@ -229,25 +312,27 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
         if (syncing || !session.librarySyncAvailable()) return
         syncing = true
         syncError = false
-        syncStatus = "正在清理已导入的 Emby 曲库…"
+        syncOverride = I18n.current().syncProgressClearing
         session.clearImportedLibrary(
-            { progress -> if (!closed) syncStatus = progress },
+            { progress -> if (!closed) syncOverride = progress },
             {
                 if (!closed) {
                     syncing = false
                     syncError = false
                     refreshSyncSnapshot()
+                    refreshCacheStats()
                     pushablePlaylists = emptyList()
-                    syncStatus = "已清除所有从 Emby 导入的曲目与同步歌单（本地文件未受影响）。"
-                    status = syncStatus
+                    val msg = I18n.current().syncClearedNotice
+                    syncOverride = msg
+                    statusOverride = msg
                 }
             },
             { err ->
                 if (!closed) {
                     syncing = false
                     syncError = true
-                    syncStatus = err
-                    status = err
+                    syncOverride = err
+                    statusOverride = err
                 }
             },
         )
@@ -268,14 +353,14 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
         if (!connected || syncing || pushingPlaylistId.isNotEmpty()) return
         pushingPlaylistId = spwPlaylistId
         syncError = false
-        syncStatus = "正在将 SPW 歌单推送到 Emby…"
+        syncOverride = I18n.current().syncPushingPlaylist
         session.pushPlaylistToEmby(
             spwPlaylistId,
             { msg ->
                 if (!closed) {
                     pushingPlaylistId = ""
-                    syncStatus = msg
-                    status = msg
+                    syncOverride = msg
+                    statusOverride = msg
                     refreshSyncSnapshot()
                     refreshPushablePlaylists()
                 }
@@ -284,8 +369,8 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
                 if (!closed) {
                     pushingPlaylistId = ""
                     syncError = true
-                    syncStatus = err
-                    status = err
+                    syncOverride = err
+                    statusOverride = err
                 }
             },
         )
@@ -352,7 +437,7 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
         connected = false
         serverSummary = ""
         busy = true
-        status = "正在连接 Emby 服务器…"
+        statusOverride = I18n.current().statusConnecting
     }
 
     private fun onConnected(
@@ -365,28 +450,33 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
     ) {
         synchronized(account) {
             if (closed || generation != token) return
+            val t = I18n.current()
             connected = true
             restoring = false
             accountExpanded = false
             busy = false
             username = auth.username()
             serverSummary = auth.summary()
-            status = "已连接：${auth.summary()}"
-            credentialStatus = if (save) "正在加密保存 Emby 会话令牌…" else "已恢复此设备保存的 Emby 会话。"
+            statusOverride = null
+            credentialSaving = save
+            credentialOverride = if (save) t.credentialSaving else t.credentialRestored
             if (save) {
                 val tokenChars = auth.accessToken().toCharArray()
                 secrets.execute {
                     try {
                         store.save(addr, auth.username(), auth.userId(), dev, tokenChars, http)
                         synchronized(account) {
-                            if (!closed && generation == token)
-                                credentialStatus = "Emby 会话令牌已使用 Windows 加密保存。"
+                            if (!closed && generation == token) {
+                                credentialSaving = false
+                                credentialOverride = I18n.current().credentialSaved
+                            }
                         }
                     } catch (e: Exception) {
                         synchronized(account) {
                             if (!closed && generation == token) {
+                                credentialSaving = false
                                 credentialError = true
-                                credentialStatus = "加密凭据保存失败；旧凭据仍保留。"
+                                credentialOverride = I18n.current().credentialSaveFailed
                             }
                         }
                     } finally {
@@ -395,12 +485,13 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
                 }
             }
             refreshSyncSnapshot()
+            refreshCacheStats()
             loadLibrariesThenBrowse()
             refreshPushablePlaylists()
             if (autoSyncOnStartup && session.librarySyncAvailable()) {
                 syncNow(automatic = true)
             } else if (!session.librarySyncAvailable()) {
-                syncStatus = "已连接 Emby；当前环境未启用原生曲库桥接，可使用「在线快览」。"
+                syncOverride = t.syncConnectedNoBridge
             }
         }
     }
@@ -412,7 +503,7 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
             restoring = false
             accountExpanded = true
             error = true
-            status = message
+            statusOverride = message
         }
     }
 
@@ -451,9 +542,10 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
                 restoring = false
                 accountExpanded = true
                 credentialError = false
+                credentialSaving = true
                 error = false
                 serverSummary = ""
-                credentialStatus = "正在忘记此设备的 Emby 会话…"
+                credentialOverride = I18n.current().credentialForgetting
                 password = ""
                 invalidate()
                 libraries = listOf(EmbyModels.Library.ALL)
@@ -470,15 +562,18 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
                 store.clear()
                 synchronized(account) {
                     if (!closed && generation == token) {
-                        credentialStatus = "已忘记此设备的 Emby 会话凭据。"
-                        status = "已退出，请重新连接 Emby 服务器。"
+                        credentialSaving = false
+                        credentialOverride = I18n.current().credentialForgotten
+                        statusOverride = I18n.current().statusLoggedOut
                     }
                 }
+                refreshCacheStats()
             } catch (e: Exception) {
                 synchronized(account) {
                     if (!closed && generation == token) {
+                        credentialSaving = false
                         credentialError = true
-                        credentialStatus = "凭据删除失败，请检查磁盘权限。"
+                        credentialOverride = I18n.current().credentialDeleteFailed
                     }
                 }
             }
@@ -490,7 +585,7 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
         val token = invalidate()
         more = false
         busy = true
-        status = "正在加载…"
+        statusOverride = I18n.current().statusLoading
         request =
             session.request(
                 work,
@@ -504,7 +599,7 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
                     if (requests.accept(token)) {
                         busy = false
                         error = true
-                        status = err
+                        statusOverride = err
                     }
                 },
             )
@@ -512,19 +607,13 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
 
     fun browse(target: String, append: Boolean = false) {
         if (!connected) {
-            status = "请先连接 Emby 服务器"
+            statusOverride = I18n.current().errConnectFirst
             return
         }
         val libId = selectedLibrary.id()
         if (!append) {
             mode = target
-            selectionTitle =
-                when (target) {
-                    "playlists" -> "选择歌单查看歌曲"
-                    "artists" -> "选择艺术家查看歌曲"
-                    "favorites" -> "收藏歌曲"
-                    else -> "选择专辑查看歌曲"
-                }
+            customSelectionTitle = null
             selectedCollectionId = ""
             offset = 0
             collections = emptyList()
@@ -537,9 +626,10 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
                 songs = songs + rows
                 offset = start + rows.size
                 more = rows.size == EmbyClient.PAGE_SIZE
-                status =
-                    if (songs.isEmpty()) "当前音乐库暂无收藏歌曲。"
-                    else "已加载 ${songs.size} 首收藏歌曲。"
+                val t = I18n.current()
+                statusOverride =
+                    if (songs.isEmpty()) t.statusNoFavorites
+                    else t.statusLoadedFavorites(songs.size)
             }
             return
         }
@@ -556,14 +646,14 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
             collections = collections + rows
             offset = start + rows.size
             more = rows.size == EmbyClient.PAGE_SIZE
-            status = "已加载 ${collections.size} 项；选择条目查看歌曲。"
+            statusOverride = I18n.current().statusLoadedItems(collections.size)
         }
     }
 
     fun open(item: EmbyModels.Collection) {
         val previousMore = more
         val libId = selectedLibrary.id()
-        selectionTitle = item.name()
+        customSelectionTitle = item.name()
         selectedCollectionId = item.id()
         selected = -1
         songs = emptyList()
@@ -578,13 +668,13 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
         ) { rows ->
             songs = rows
             more = previousMore
-            status = "${item.name()} · ${rows.size} 首"
+            statusOverride = I18n.current().statusItemTrackCount(item.name(), rows.size)
         }
     }
 
     fun search(append: Boolean = false) {
         if (!connected) {
-            status = "请先连接 Emby 服务器"
+            statusOverride = I18n.current().errConnectFirst
             return
         }
         val libId = selectedLibrary.id()
@@ -592,12 +682,12 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
             searchTerm = query.trim()
             if (searchTerm.isEmpty()) {
                 error = true
-                status = "请输入搜索词"
+                statusOverride = I18n.current().statusEnterSearchTerm
                 return
             }
             invalidate()
             mode = "search"
-            selectionTitle = "搜索：$searchTerm"
+            customSelectionTitle = null
             selectedCollectionId = ""
             offset = 0
             collections = emptyList()
@@ -610,7 +700,7 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
             songs = songs + rows
             offset = start + rows.size
             more = rows.size == EmbyClient.PAGE_SIZE
-            status = "已加载 ${songs.size} 首歌曲"
+            statusOverride = I18n.current().statusLoadedSongs(songs.size)
         }
     }
 
@@ -620,10 +710,10 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
 
     fun play() {
         if (selected !in songs.indices) {
-            status = "请先选择歌曲"
+            statusOverride = I18n.current().statusSelectSongFirst
             return
         }
-        session.play(songs, selected) { status = it }
+        session.play(songs, selected) { statusOverride = it }
     }
 
     override fun close() {
@@ -634,6 +724,7 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
             request?.cancel(true)
             password = ""
             session.onNotice {}
+            session.onSyncStateChanged {}
         }
         secrets.shutdown()
     }

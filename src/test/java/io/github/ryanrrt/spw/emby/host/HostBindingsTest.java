@@ -19,6 +19,10 @@ public final class HostBindingsTest {
             libVerifier.getDeclaredMethod("verify", ClassLoader.class).invoke(null, loader);
             System.out.println(
                     "PASS dynamic Room native library + Coil3 cover bridge bindings against supplied SPW host");
+
+            Class<?> localeVerifier = Class.forName("io.github.ryanrrt.spw.emby.i18n.HostLocale");
+            localeVerifier.getDeclaredMethod("verify", ClassLoader.class).invoke(null, loader);
+            System.out.println("PASS dynamic SPW AppConfig languageTag binding against supplied SPW host");
         }
     }
 }

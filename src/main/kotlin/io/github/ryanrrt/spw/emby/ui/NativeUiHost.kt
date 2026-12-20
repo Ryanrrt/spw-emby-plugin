@@ -39,10 +39,15 @@ import com.xuncorp.spw.workshop.api.hook.UiHookCall
 import io.github.ryanrrt.spw.emby.AppSession
 import io.github.ryanrrt.spw.emby.EmbyPlugin
 import io.github.ryanrrt.spw.emby.credentials.CredentialStore
+import io.github.ryanrrt.spw.emby.i18n.AppLang
+import io.github.ryanrrt.spw.emby.i18n.HostLocale
+import io.github.ryanrrt.spw.emby.i18n.I18n
 import io.github.ryanrrt.spw.emby.model.EmbyModels
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+
+private val LocalStrings = staticCompositionLocalOf<I18n.Strings> { I18n.of(AppLang.ZH_CN) }
 
 /** 仅追加本插件页面；在共享配置页之后绘制，避免争用替换槽位。 */
 object NativeUiHost {
@@ -127,13 +132,18 @@ object NativeUiHost {
                 }
             val current = state
             if (id == EmbyPlugin.ID && current != null) {
+                // 直接在 Composable 中读取 SPW AppConfig.languageTag（由 Compose MutableState 驱动），实现零重启即时切换语言。
+                val strings = I18n.of(HostLocale.current())
                 val palette = HostTheme.read()
                 if (palette != null)
-                    CompositionLocalProvider(LocalNativePalette provides palette) { Page(current) }
+                    CompositionLocalProvider(
+                        LocalNativePalette provides palette,
+                        LocalStrings provides strings,
+                    ) { Page(current) }
                 else
                     Box(Modifier.fillMaxSize().background(Color(0xff20242c)).padding(24.dp)) {
                         BasicText(
-                            "当前宿主主题不可用，无法显示 Emby 页面。请重启插件或检查宿主兼容性。",
+                            strings.hostThemeUnavailable,
                             style = TextStyle(color = Color.White, fontSize = 16.sp),
                         )
                     }
@@ -320,6 +330,7 @@ private fun Field(
 
 @Composable
 private fun SearchBar(s: NativeState, modifier: Modifier = Modifier) {
+    val t = LocalStrings.current
     var focused by remember { mutableStateOf(false) }
     val canSearch = s.connected && !s.busy
     Row(
@@ -352,7 +363,7 @@ private fun SearchBar(s: NativeState, modifier: Modifier = Modifier) {
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (s.query.isEmpty()) {
                             Label(
-                                "搜索歌曲、艺术家或专辑（按 Enter 搜索）",
+                                t.searchPlaceholder,
                                 color = muted,
                                 size = 13,
                                 singleLine = true,
@@ -373,12 +384,13 @@ private fun SearchBar(s: NativeState, modifier: Modifier = Modifier) {
                 }
             },
         )
-        Action("搜索", canSearch, primary = true) { s.search() }
+        Action(t.btnSearch, canSearch, primary = true) { s.search() }
     }
 }
 
 @Composable
 private fun ModeTabs(s: NativeState) {
+    val t = LocalStrings.current
     val enabled = s.connected && !s.busy
     Row(
         Modifier.height(36.dp)
@@ -411,10 +423,10 @@ private fun ModeTabs(s: NativeState) {
                 )
             }
         }
-        Tab("专辑", "albums")
-        Tab("歌单", "playlists")
-        Tab("艺术家", "artists")
-        Tab("收藏", "favorites")
+        Tab(t.tabAlbums, "albums")
+        Tab(t.tabPlaylists, "playlists")
+        Tab(t.tabArtists, "artists")
+        Tab(t.tabFavorites, "favorites")
         if (s.mode == "search") {
             Box(
                 Modifier.fillMaxHeight()
@@ -424,7 +436,7 @@ private fun ModeTabs(s: NativeState) {
                 contentAlignment = Alignment.Center,
             ) {
                 Label(
-                    "搜索结果",
+                    t.tabSearchResults,
                     color = LocalNativePalette.current.onHighlight,
                     size = 13,
                     bold = true,
@@ -438,6 +450,7 @@ private fun ModeTabs(s: NativeState) {
 @Composable
 private fun LibraryAndSortBar(s: NativeState) {
     if (!s.connected) return
+    val t = LocalStrings.current
     val showLibraries = s.libraries.size > 1
     val showSort = s.mode == "albums"
     if (!showLibraries && !showSort) return
@@ -447,10 +460,10 @@ private fun LibraryAndSortBar(s: NativeState) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (showLibraries) {
-            Label("音乐库", color = muted, size = 12, singleLine = true)
+            Label(t.labelLibrary, color = muted, size = 12, singleLine = true)
             for (lib in s.libraries) {
                 FilterChip(
-                    text = lib.name(),
+                    text = if (lib.id().isBlank()) t.allLibraries else lib.name(),
                     active = s.selectedLibrary.id() == lib.id(),
                     enabled = !s.busy,
                 ) {
@@ -462,10 +475,10 @@ private fun LibraryAndSortBar(s: NativeState) {
             Box(Modifier.width(1.dp).height(16.dp).background(line))
         }
         if (showSort) {
-            Label("排序", color = muted, size = 12, singleLine = true)
+            Label(t.labelSort, color = muted, size = 12, singleLine = true)
             for (sort in EmbyModels.AlbumSort.entries) {
                 FilterChip(
-                    text = sort.label,
+                    text = t.albumSortLabel(sort),
                     active = s.albumSort == sort,
                     enabled = !s.busy,
                 ) {
@@ -478,6 +491,7 @@ private fun LibraryAndSortBar(s: NativeState) {
 
 @Composable
 private fun Account(s: NativeState, wide: Boolean) {
+    val t = LocalStrings.current
     var confirmForget by remember { mutableStateOf(false) }
     val submitLogin: () -> Unit = {
         if (!s.busy) {
@@ -494,11 +508,11 @@ private fun Account(s: NativeState, wide: Boolean) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Label("Emby 账户与服务器连接", size = 15, bold = true, singleLine = true)
-            Badge("DPAPI 令牌加密", accent, LocalNativePalette.current.selected)
+            Label(t.accountCardTitle, size = 15, bold = true, singleLine = true)
+            Badge(t.badgeDpapi, accent, LocalNativePalette.current.selected)
         }
         Field(
-            "Emby 服务器地址（支持根路径或反代子路径，如 /emby）",
+            t.fieldServerAddress,
             s.address,
             placeholder = "https://emby.example.com",
             enabled = !s.busy && !s.restoring,
@@ -510,9 +524,9 @@ private fun Account(s: NativeState, wide: Boolean) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(Modifier.weight(1f)) {
                     Field(
-                        "用户名",
+                        t.fieldUsername,
                         s.username,
-                        placeholder = "输入 Emby 用户名",
+                        placeholder = t.placeholderUsername,
                         enabled = !s.busy && !s.restoring,
                         onSubmit = submitLogin,
                     ) {
@@ -521,9 +535,11 @@ private fun Account(s: NativeState, wide: Boolean) {
                 }
                 Box(Modifier.weight(1f)) {
                     Field(
-                        "密码",
+                        t.fieldPassword,
                         s.password,
-                        placeholder = if (s.connected) "重新登录或切换账号时输入密码" else "输入登录密码（允许空密码账号）",
+                        placeholder =
+                            if (s.connected) t.placeholderPasswordReconnect
+                            else t.placeholderPasswordInitial,
                         secret = true,
                         enabled = !s.busy && !s.restoring,
                         onSubmit = submitLogin,
@@ -534,18 +550,20 @@ private fun Account(s: NativeState, wide: Boolean) {
             }
         else {
             Field(
-                "用户名",
+                t.fieldUsername,
                 s.username,
-                placeholder = "输入 Emby 用户名",
+                placeholder = t.placeholderUsername,
                 enabled = !s.busy && !s.restoring,
                 onSubmit = submitLogin,
             ) {
                 s.username = it
             }
             Field(
-                "密码",
+                t.fieldPassword,
                 s.password,
-                placeholder = if (s.connected) "重新登录或切换账号时输入密码" else "输入登录密码（允许空密码账号）",
+                placeholder =
+                    if (s.connected) t.placeholderPasswordReconnect
+                    else t.placeholderPasswordInitial,
                 secret = true,
                 enabled = !s.busy && !s.restoring,
                 onSubmit = submitLogin,
@@ -577,12 +595,12 @@ private fun Account(s: NativeState, wide: Boolean) {
                     if (s.allowHttp)
                         Label("✓", color = LocalNativePalette.current.onHighlight, size = 12)
                 }
-                Label("明确允许 HTTP（仅用于可信局域网，如 http://192.168.x.x:8096）", size = 13)
+                Label(t.checkboxAllowHttp, size = 13)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Action("退出并忘记", enabled = !s.busy) { confirmForget = true }
+                Action(t.btnLogoutForget, enabled = !s.busy) { confirmForget = true }
                 Action(
-                    if (s.busy && !s.connected) "正在连接…" else "连接并保存",
+                    if (s.busy && !s.connected) t.btnConnecting else t.btnConnectSave,
                     !s.busy,
                     primary = true,
                     onClick = submitLogin,
@@ -590,7 +608,7 @@ private fun Account(s: NativeState, wide: Boolean) {
             }
         }
         Label(
-            s.credentialStatus,
+            s.displayCredentialStatus(t),
             color = if (s.credentialError) LocalNativePalette.current.error else muted,
             size = 12,
         )
@@ -605,15 +623,15 @@ private fun Account(s: NativeState, wide: Boolean) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Label(
-                    "确认退出此 Emby 账户并清除本设备保存的加密会话？",
+                    t.confirmForgetPrompt,
                     Modifier.weight(1f),
                     color = LocalNativePalette.current.warning,
                     size = 13,
                     bold = true,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Action("取消") { confirmForget = false }
-                    Action("确认忘记", primary = true) {
+                    Action(t.btnCancel) { confirmForget = false }
+                    Action(t.btnConfirmForget, primary = true) {
                         confirmForget = false
                         s.logout()
                     }
@@ -624,11 +642,12 @@ private fun Account(s: NativeState, wide: Boolean) {
 
 @Composable
 private fun CollectionPanel(s: NativeState, modifier: Modifier) {
+    val t = LocalStrings.current
     val headerTitle =
         when (s.mode) {
-            "playlists" -> "歌单列表"
-            "artists" -> "艺术家列表"
-            else -> "专辑列表"
+            "playlists" -> t.headerPlaylists
+            "artists" -> t.headerArtists
+            else -> t.headerAlbums
         }
     Column(modifier.card()) {
         Row(
@@ -638,7 +657,7 @@ private fun CollectionPanel(s: NativeState, modifier: Modifier) {
         ) {
             Label(headerTitle, size = 15, bold = true, singleLine = true)
             if (s.collections.isNotEmpty()) {
-                Badge("${s.collections.size} 项", muted, LocalNativePalette.current.input)
+                Badge(t.badgeItemsCount(s.collections.size), muted, LocalNativePalette.current.input)
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(line))
@@ -652,13 +671,14 @@ private fun CollectionPanel(s: NativeState, modifier: Modifier) {
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Label(
-                        if (s.busy) "正在加载列表…" else if (!s.connected) "尚未连接 Emby" else "暂无可用内容",
+                        if (s.busy) t.emptyListLoading
+                        else if (!s.connected) t.emptyListNotConnected else t.emptyListNone,
                         color = ink,
                         bold = true,
                     )
                     Label(
-                        if (s.busy) "请稍候，正在从 Emby 服务器获取数据"
-                        else if (!s.connected) "完成上方账户连接后即可浏览专辑、歌单与艺术家" else "当前分类下没有找到条目",
+                        if (s.busy) t.emptyListLoadingDesc
+                        else if (!s.connected) t.emptyListNotConnectedDesc else t.emptyListNoneDesc,
                         color = muted,
                         size = 12,
                     )
@@ -672,6 +692,9 @@ private fun CollectionPanel(s: NativeState, modifier: Modifier) {
             ) {
                 itemsIndexed(s.collections) { _, item ->
                     val active = s.selectedCollectionId == item.id()
+                    val subtitle =
+                        if (item.kind() == "playlist") t.embyPlaylistLabel
+                        else item.subtitle().ifBlank { t.unknownValue }
                     Row(
                         Modifier.fillMaxWidth()
                             .clip(controlShape)
@@ -702,7 +725,7 @@ private fun CollectionPanel(s: NativeState, modifier: Modifier) {
                                 singleLine = true,
                             )
                             Label(
-                                item.subtitle().ifBlank { "未知" },
+                                subtitle,
                                 color = muted,
                                 size = 12,
                                 singleLine = true,
@@ -710,7 +733,7 @@ private fun CollectionPanel(s: NativeState, modifier: Modifier) {
                         }
                         if (item.count() > 0) {
                             Badge(
-                                "${item.count()} 首",
+                                t.badgeTracksCount(item.count()),
                                 if (active) accent else muted,
                                 if (active) surface else LocalNativePalette.current.input,
                             )
@@ -721,7 +744,7 @@ private fun CollectionPanel(s: NativeState, modifier: Modifier) {
         if (s.more && s.mode != "search" && s.mode != "favorites") {
             Box(Modifier.fillMaxWidth().height(1.dp).background(subtleLine))
             Box(Modifier.fillMaxWidth().padding(8.dp)) {
-                Action("加载更多", !s.busy, modifier = Modifier.fillMaxWidth()) { s.next() }
+                Action(t.btnLoadMore, !s.busy, modifier = Modifier.fillMaxWidth()) { s.next() }
             }
         }
     }
@@ -729,6 +752,7 @@ private fun CollectionPanel(s: NativeState, modifier: Modifier) {
 
 @Composable
 private fun SongPanel(s: NativeState, modifier: Modifier, wide: Boolean) {
+    val t = LocalStrings.current
     val singlePane = s.mode == "search" || s.mode == "favorites"
     Column(modifier.card()) {
         Row(
@@ -740,23 +764,23 @@ private fun SongPanel(s: NativeState, modifier: Modifier, wide: Boolean) {
                 Modifier.weight(1f).padding(end = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Label(s.selectionTitle, size = 15, bold = true, singleLine = true)
+                Label(s.displaySelectionTitle(t), size = 15, bold = true, singleLine = true)
                 Label(
-                    if (s.songs.isEmpty()) "选择专辑、歌单、艺术家、收藏或搜索以查看曲目"
-                    else "共 ${s.songs.size} 首歌曲 · 双击曲目可直接播放",
+                    if (s.songs.isEmpty()) t.songPanelEmptyHint
+                    else t.songPanelCountHint(s.songs.size),
                     color = muted,
                     size = 12,
                     singleLine = true,
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Action("播放全部", s.songs.isNotEmpty() && !s.busy) {
+                Action(t.btnPlayAll, s.songs.isNotEmpty() && !s.busy) {
                     if (s.songs.isNotEmpty()) {
                         s.selected = 0
                         s.play()
                     }
                 }
-                Action("播放选中", s.selected in s.songs.indices && !s.busy, primary = true) {
+                Action(t.btnPlaySelected, s.selected in s.songs.indices && !s.busy, primary = true) {
                     s.play()
                 }
             }
@@ -770,13 +794,13 @@ private fun SongPanel(s: NativeState, modifier: Modifier, wide: Boolean) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Label("#", Modifier.width(28.dp), color = muted, size = 12, singleLine = true)
-            Label("标题", Modifier.weight(1.3f), color = muted, size = 12, singleLine = true)
+            Label(t.colTitle, Modifier.weight(1.3f), color = muted, size = 12, singleLine = true)
             if (wide) {
-                Label("艺术家", Modifier.weight(.75f), color = muted, size = 12, singleLine = true)
-                Label("专辑", Modifier.weight(.75f), color = muted, size = 12, singleLine = true)
+                Label(t.colArtist, Modifier.weight(.75f), color = muted, size = 12, singleLine = true)
+                Label(t.colAlbum, Modifier.weight(.75f), color = muted, size = 12, singleLine = true)
             }
             Label(
-                "时长",
+                t.colDuration,
                 Modifier.width(48.dp),
                 color = muted,
                 size = 12,
@@ -794,21 +818,22 @@ private fun SongPanel(s: NativeState, modifier: Modifier, wide: Boolean) {
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Label(
-                        if (s.busy) "正在加载歌曲…"
-                        else if (!s.connected) "等待连接 Emby 音乐库"
-                        else if (s.mode == "search") "未找到匹配的歌曲"
-                        else if (s.mode == "favorites") "暂无收藏歌曲"
-                        else if (s.selectedCollectionId.isNotEmpty()) "此列表暂无歌曲" else "尚未选择列表项",
+                        if (s.busy) t.emptySongsLoading
+                        else if (!s.connected) t.emptySongsWaiting
+                        else if (s.mode == "search") t.emptySongsNoMatch
+                        else if (s.mode == "favorites") t.emptySongsNoFavs
+                        else if (s.selectedCollectionId.isNotEmpty()) t.emptySongsListEmpty
+                        else t.emptySongsNoneSelected,
                         color = ink,
                         bold = true,
                     )
                     Label(
-                        if (s.busy) "正在请求曲目详情，请稍候"
-                        else if (!s.connected) "连接 Emby 服务器后即可浏览并播放歌曲"
-                        else if (s.mode == "search") "请尝试更换关键词重新搜索"
-                        else if (s.mode == "favorites") "在 Emby 中将喜欢的歌曲标为收藏后会在此显示"
-                        else if (s.selectedCollectionId.isNotEmpty()) "该条目中不包含可播放的音轨"
-                        else "从左侧列表点击任意专辑、歌单或艺术家以加载曲目",
+                        if (s.busy) t.emptySongsLoadingDesc
+                        else if (!s.connected) t.emptySongsWaitingDesc
+                        else if (s.mode == "search") t.emptySongsNoMatchDesc
+                        else if (s.mode == "favorites") t.emptySongsNoFavsDesc
+                        else if (s.selectedCollectionId.isNotEmpty()) t.emptySongsListEmptyDesc
+                        else t.emptySongsNoneSelectedDesc,
                         color = muted,
                         size = 12,
                     )
@@ -857,14 +882,14 @@ private fun SongPanel(s: NativeState, modifier: Modifier, wide: Boolean) {
                                 singleLine = true,
                             )
                             Label(
-                                song.artist().ifBlank { "未知艺术家" },
+                                song.artist().ifBlank { t.unknownArtist },
                                 Modifier.weight(.75f),
                                 color = if (active) ink else muted,
                                 size = 13,
                                 singleLine = true,
                             )
                             Label(
-                                song.album().ifBlank { "未知专辑" },
+                                song.album().ifBlank { t.unknownAlbum },
                                 Modifier.weight(.75f),
                                 color = muted,
                                 size = 13,
@@ -914,7 +939,7 @@ private fun SongPanel(s: NativeState, modifier: Modifier, wide: Boolean) {
         if (singlePane && s.more) {
             Box(Modifier.fillMaxWidth().height(1.dp).background(subtleLine))
             Box(Modifier.fillMaxWidth().padding(8.dp)) {
-                Action("加载更多歌曲", !s.busy, modifier = Modifier.fillMaxWidth()) { s.next() }
+                Action(t.btnLoadMoreSongs, !s.busy, modifier = Modifier.fillMaxWidth()) { s.next() }
             }
         }
     }
@@ -975,12 +1000,13 @@ private val syncTimeFormatter: DateTimeFormatter =
 
 @Composable
 private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
+    val t = LocalStrings.current
     val palette = LocalNativePalette.current
     var confirmClear by remember { mutableStateOf(false) }
     val bridgeReady = s.session.librarySyncAvailable()
     val lastSyncText =
         if (s.lastSyncEpochMs > 0L) syncTimeFormatter.format(Instant.ofEpochMilli(s.lastSyncEpochMs))
-        else "尚未同步"
+        else t.syncNever
 
     Column(
         Modifier.fillMaxWidth(),
@@ -997,15 +1023,15 @@ private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Label("Emby → SPW 原生曲库同步", size = 16, bold = true, singleLine = true)
+                    Label(t.syncConsoleTitle, size = 16, bold = true, singleLine = true)
                     Label(
-                        "像本地曲库一样在 SPW 的「歌曲 / 专辑 / 艺术家 / 歌单 / 收藏」原生界面浏览与播放 Emby 音乐。",
+                        t.syncConsoleSubtitle,
                         color = muted,
                         size = 12,
                     )
                 }
                 Badge(
-                    if (bridgeReady) "原生曲库桥接就绪" else "仅在线快览模式",
+                    if (bridgeReady) t.badgeBridgeReady else t.badgeQuickBrowseOnly,
                     if (bridgeReady) palette.success else palette.warning,
                     if (bridgeReady) palette.successBackground else palette.warningBackground,
                 )
@@ -1015,21 +1041,21 @@ private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    MetricTile("已同步歌曲", "${s.syncedTracksCount} 首", Modifier.weight(1f))
-                    MetricTile("已同步艺术家", "${s.syncedArtistsCount} 位", Modifier.weight(1f))
-                    MetricTile("已同步歌单", "${s.syncedPlaylistsCount} 个", Modifier.weight(1f))
-                    MetricTile("上次同步时间", lastSyncText, Modifier.weight(1.2f))
+                    MetricTile(t.metricSyncedTracks, t.metricTracksValue(s.syncedTracksCount), Modifier.weight(1f))
+                    MetricTile(t.metricSyncedArtists, t.metricArtistsValue(s.syncedArtistsCount), Modifier.weight(1f))
+                    MetricTile(t.metricSyncedPlaylists, t.metricPlaylistsValue(s.syncedPlaylistsCount), Modifier.weight(1f))
+                    MetricTile(t.metricLastSync, lastSyncText, Modifier.weight(1.2f))
                 }
             } else {
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    MetricTile("歌曲", "${s.syncedTracksCount}", Modifier.weight(1f))
-                    MetricTile("艺术家", "${s.syncedArtistsCount}", Modifier.weight(1f))
-                    MetricTile("歌单", "${s.syncedPlaylistsCount}", Modifier.weight(1f))
+                    MetricTile(t.metricTracksShort, "${s.syncedTracksCount}", Modifier.weight(1f))
+                    MetricTile(t.metricArtistsShort, "${s.syncedArtistsCount}", Modifier.weight(1f))
+                    MetricTile(t.metricPlaylistsShort, "${s.syncedPlaylistsCount}", Modifier.weight(1f))
                 }
-                Label("上次同步：$lastSyncText", color = muted, size = 12, singleLine = true)
+                Label(t.labelLastSyncCompact(lastSyncText), color = muted, size = 12, singleLine = true)
             }
             Row(
                 Modifier.fillMaxWidth()
@@ -1052,7 +1078,7 @@ private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
                     singleLine = true,
                 )
                 Label(
-                    s.syncStatus,
+                    s.displaySyncStatus(t),
                     Modifier.weight(1f),
                     color = if (s.syncError) palette.error else if (s.syncing) accent else ink,
                     size = 12,
@@ -1064,7 +1090,7 @@ private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Action(
-                    if (s.syncing) "正在同步…" else "立即同步到 SPW 曲库",
+                    if (s.syncing) t.btnSyncing else t.btnSyncNow,
                     enabled = s.connected && !s.syncing && bridgeReady,
                     primary = true,
                 ) {
@@ -1072,7 +1098,7 @@ private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
                     s.syncNow(automatic = false)
                 }
                 Action(
-                    "清除已导入曲库",
+                    t.btnClearImported,
                     enabled =
                         !s.syncing &&
                             bridgeReady &&
@@ -1080,6 +1106,30 @@ private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
                 ) {
                     confirmClear = true
                 }
+            }
+            // 磁盘缓存占用可视化条
+            Row(
+                Modifier.fillMaxWidth()
+                    .clip(controlShape)
+                    .background(palette.input)
+                    .border(1.dp, subtleLine, controlShape)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Label(
+                    t.cacheUsageSummary(
+                        s.audioCacheBytes,
+                        s.audioCacheCapacityBytes,
+                        s.artworkCacheBytes,
+                        s.artworkCacheCapacityBytes,
+                    ),
+                    Modifier.weight(1f).padding(end = 8.dp),
+                    color = muted,
+                    size = 12,
+                    singleLine = true,
+                )
+                Action(t.btnClearCache) { s.clearCache() }
             }
             if (confirmClear) {
                 Row(
@@ -1092,15 +1142,15 @@ private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Label(
-                        "确认从 SPW 曲库移除所有由 Emby 导入的歌曲与同步歌单？（绝不删除任何本地音乐文件或自建歌单）",
+                        t.confirmClearPrompt,
                         Modifier.weight(1f).padding(end = 10.dp),
                         color = palette.warning,
                         size = 12,
                         bold = true,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Action("取消") { confirmClear = false }
-                        Action("确认清除", primary = true) {
+                        Action(t.btnCancel) { confirmClear = false }
+                        Action(t.btnConfirmClear, primary = true) {
                             confirmClear = false
                             s.clearImportedLibrary()
                         }
@@ -1114,11 +1164,11 @@ private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
             Modifier.fillMaxWidth().card().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Label("同步范围与双向同步选项", size = 15, bold = true, singleLine = true)
+            Label(t.optionsCardTitle, size = 15, bold = true, singleLine = true)
             if (s.libraries.size > 1) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Label(
-                        "选择要同步的 Emby 音乐库（不勾选具体库即同步全部音乐库）",
+                        t.optionsSelectLibrariesHint,
                         color = muted,
                         size = 12,
                     )
@@ -1128,7 +1178,7 @@ private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         FilterChip(
-                            text = "全部音乐库",
+                            text = t.allLibraries,
                             active = s.selectedSyncLibraryIds.isEmpty(),
                             enabled = !s.syncing,
                         ) {
@@ -1149,40 +1199,90 @@ private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
                 Box(Modifier.fillMaxWidth().height(1.dp).background(subtleLine))
             }
             OptionCheckbox(
-                title = "启动时自动增量同步",
-                subtitle = "SPW 启动并恢复 Emby 会话后自动同步新增歌曲、封面更新、收藏状态与已删除条目。",
+                title = t.optAutoSyncTitle,
+                subtitle = t.optAutoSyncDesc,
                 checked = s.autoSyncOnStartup,
                 enabled = !s.syncing,
             ) {
                 s.setAutoSyncOnStartupOption(it)
             }
+            // 后台定时增量同步间隔选择
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Label(t.optScheduledSyncTitle, color = ink, size = 13, bold = true, singleLine = true)
+                Label(t.optScheduledSyncDesc, color = muted, size = 12)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilterChip(
+                        text = t.intervalOff,
+                        active = s.autoSyncIntervalMinutes == 0,
+                        enabled = !s.syncing,
+                    ) {
+                        s.setAutoSyncIntervalOption(0)
+                    }
+                    FilterChip(
+                        text = t.interval30m,
+                        active = s.autoSyncIntervalMinutes == 30,
+                        enabled = !s.syncing,
+                    ) {
+                        s.setAutoSyncIntervalOption(30)
+                    }
+                    FilterChip(
+                        text = t.interval60m,
+                        active = s.autoSyncIntervalMinutes == 60,
+                        enabled = !s.syncing,
+                    ) {
+                        s.setAutoSyncIntervalOption(60)
+                    }
+                }
+            }
             OptionCheckbox(
-                title = "同步艺术家头图与红心",
-                subtitle = "从 Emby 拉取艺术家照片与收藏状态并写入 SPW 艺术家页，自动保护你手动编辑过的头图。",
+                title = t.optArtistCoversTitle,
+                subtitle = t.optArtistCoversDesc,
                 checked = s.syncArtistCovers,
                 enabled = !s.syncing,
             ) {
                 s.setSyncArtistCoversOption(it)
             }
             OptionCheckbox(
-                title = "将 Emby 红心歌曲同步为「Emby 收藏」歌单",
-                subtitle = "将 Emby 中标红心的歌曲自动导入为 SPW 原生歌单「Emby 收藏」；在该歌单内增删歌曲也会自动双向同步 Emby 红心。",
+                title = t.optFavPlaylistTitle,
+                subtitle = t.optFavPlaylistDesc,
                 checked = s.syncFavoritesAsPlaylist,
                 enabled = !s.syncing,
             ) {
                 s.setSyncFavoritesAsPlaylistOption(it)
             }
             OptionCheckbox(
-                title = "启用红心与歌单双向同步",
-                subtitle = "在 SPW 原生界面对 Emby 歌曲/艺术家点红心，或向已同步歌单增删曲目时，自动写回 Emby 服务器。",
+                title = t.optRecentPlaylistTitle,
+                subtitle = t.optRecentPlaylistDesc,
+                checked = s.syncRecentAsPlaylist,
+                enabled = !s.syncing,
+            ) {
+                s.setSyncRecentAsPlaylistOption(it)
+            }
+            OptionCheckbox(
+                title = t.optEmbyLyricsTitle,
+                subtitle = t.optEmbyLyricsDesc,
+                checked = s.enableEmbyLyrics,
+                enabled = !s.syncing,
+            ) {
+                s.setEnableEmbyLyricsOption(it)
+            }
+            OptionCheckbox(
+                title = t.optBiSyncTitle,
+                subtitle = t.optBiSyncDesc,
                 checked = s.bidirectionalSync,
                 enabled = !s.syncing,
             ) {
                 s.setBidirectionalSyncOption(it)
             }
             OptionCheckbox(
-                title = "自动推送新建的纯 Emby 歌单",
-                subtitle = "在 SPW 中新建且全部由 Emby 歌曲组成的歌单将自动创建到 Emby 并开启双向同步。",
+                title = t.optAutoPushTitle,
+                subtitle = t.optAutoPushDesc,
                 checked = s.autoPushNewPlaylists,
                 enabled = !s.syncing && s.bidirectionalSync,
             ) {
@@ -1201,15 +1301,15 @@ private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Label("推送 SPW 歌单到 Emby", size = 15, bold = true, singleLine = true)
+                    Label(t.pushCardTitle, size = 15, bold = true, singleLine = true)
                     Label(
-                        "在 SPW 中组建的歌单如果包含 Emby 曲目，可在此一键推送到 Emby 服务器并保持双向同步。",
+                        t.pushCardDesc,
                         color = muted,
                         size = 12,
                     )
                 }
                 Action(
-                    "刷新歌单",
+                    t.btnRefreshPlaylists,
                     enabled = !s.syncing && bridgeReady,
                 ) {
                     s.refreshPushablePlaylists()
@@ -1217,8 +1317,7 @@ private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
             }
             if (s.pushablePlaylists.isEmpty()) {
                 Label(
-                    if (!bridgeReady) "原生曲库桥接不可用。"
-                    else "暂无待推送的本地 SPW 歌单（已在 SPW 创建新歌单并加入 Emby 歌曲后，点击「刷新歌单」即可看到）。",
+                    if (!bridgeReady) t.pushBridgeUnavailable else t.pushEmptyHint,
                     color = muted,
                     size = 12,
                 )
@@ -1240,10 +1339,15 @@ private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Label(pl.title(), size = 13, bold = true, singleLine = true)
-                                Label("包含 ${pl.trackIds().size} 首歌曲", color = muted, size = 12, singleLine = true)
+                                Label(
+                                    t.pushTrackCount(pl.trackIds().size),
+                                    color = muted,
+                                    size = 12,
+                                    singleLine = true,
+                                )
                             }
                             Action(
-                                if (pushing) "推送中…" else "推送到 Emby",
+                                if (pushing) t.btnPushing else t.btnPushToEmby,
                                 enabled = s.connected && !s.syncing && s.pushingPlaylistId.isEmpty(),
                                 primary = true,
                             ) {
@@ -1259,10 +1363,15 @@ private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
 
 @Composable
 private fun StatusBar(s: NativeState) {
+    val t = LocalStrings.current
     val palette = LocalNativePalette.current
     val bg =
         if (s.error) palette.errorBackground else if (s.busy || s.syncing) palette.selected else palette.input
     val fg = if (s.error) palette.error else if (s.busy || s.syncing) accent else muted
+    val rawStatus = s.displayStatus(t)
+    val displayText =
+        if ((s.busy || s.syncing) && s.statusOverride == null) t.statusProcessingPrefix + rawStatus
+        else rawStatus
     Row(
         Modifier.fillMaxWidth()
             .clip(controlShape)
@@ -1285,14 +1394,14 @@ private fun StatusBar(s: NativeState) {
                 singleLine = true,
             )
             Label(
-                (if ((s.busy || s.syncing) && !s.status.startsWith("正在")) "正在处理 · " else "") + s.status,
+                displayText,
                 color = fg,
                 size = 12,
                 singleLine = true,
             )
         }
         Label(
-            "同步后请在 SPW 原生歌曲/专辑/艺术家/歌单页浏览播放（兼容歌词插件）",
+            t.statusBarTip,
             color = muted,
             size = 12,
             singleLine = true,
@@ -1302,6 +1411,7 @@ private fun StatusBar(s: NativeState) {
 
 @Composable
 private fun Page(s: NativeState) {
+    val t = LocalStrings.current
     val palette = LocalNativePalette.current
     val singlePane = s.mode == "search" || s.mode == "favorites"
     BoxWithConstraints(Modifier.fillMaxSize().background(background)) {
@@ -1330,19 +1440,19 @@ private fun Page(s: NativeState) {
                 ) {
                     Label("Emby", size = 24, bold = true, singleLine = true)
                     if (s.restoring) {
-                        Badge("正在恢复会话…", accent, palette.selected)
+                        Badge(t.badgeRestoring, accent, palette.selected)
                     } else if (s.connected) {
                         val suffix =
                             listOf(s.username, s.serverSummary)
                                 .filter { it.isNotBlank() }
                                 .joinToString(" · ")
                         Badge(
-                            "● 已连接" + (if (suffix.isNotBlank()) " · $suffix" else ""),
+                            t.badgeConnected + (if (suffix.isNotBlank()) " · $suffix" else ""),
                             palette.success,
                             palette.successBackground,
                         )
                     } else {
-                        Badge("○ 未连接", muted, palette.input)
+                        Badge(t.badgeDisconnected, muted, palette.input)
                     }
                     if (s.connected && !s.showAccount && s.address.isNotBlank() && wide) {
                         Label(s.address, color = muted, size = 12, singleLine = true)
@@ -1350,19 +1460,19 @@ private fun Page(s: NativeState) {
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Action(
-                        if (s.showQuickBrowse) "同步控制台" else "在线快览",
+                        if (s.showQuickBrowse) t.btnSyncConsole else t.btnQuickBrowse,
                         enabled = true,
                     ) {
                         s.showQuickBrowse = !s.showQuickBrowse
                     }
                     if (s.connected && s.showQuickBrowse) {
-                        Action("刷新", enabled = !s.busy) {
+                        Action(t.btnRefresh, enabled = !s.busy) {
                             if (s.mode == "search") s.search() else s.browse(s.mode)
                         }
                     }
-                    Action("清理缓存") { s.session.clearCache { s.status = it } }
+                    Action(t.btnClearCache) { s.clearCache() }
                     Action(
-                        if (s.showAccount && s.connected) "收起账户" else "账户管理",
+                        if (s.showAccount && s.connected) t.btnCollapseAccount else t.btnManageAccount,
                         primary = !s.connected && !s.showAccount,
                     ) {
                         s.accountExpanded = !s.accountExpanded
@@ -1378,7 +1488,7 @@ private fun Page(s: NativeState) {
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     Label(
-                        "主菜单入口不可用，仍可通过模组配置使用 Emby。",
+                        t.sidebarUnavailableNotice,
                         color = palette.warning,
                         size = 12,
                         singleLine = true,
@@ -1386,9 +1496,9 @@ private fun Page(s: NativeState) {
                 }
             }
             if (s.showAccount) Account(s, wide)
-            else if (s.connected && (s.credentialError || s.credentialStatus.startsWith("正在")))
+            else if (s.connected && (s.credentialError || s.credentialSaving))
                 Label(
-                    s.credentialStatus,
+                    s.displayCredentialStatus(t),
                     color = if (s.credentialError) palette.error else muted,
                     size = 12,
                     singleLine = true,

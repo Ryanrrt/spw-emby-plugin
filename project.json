@@ -1,10 +1,10 @@
 {
   "pluginId": "io.github.ryanrrt.spw.emby",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "name": "SPW Emby",
   "provider": "Ryan Ren",
   "openSourceUrl": "https://github.com/Ryanrrt/spw-emby-plugin",
-  "description": "将 Emby 音乐库（歌曲、专辑、艺术家头图、歌单与红心收藏歌单）直接同步到 Salt Player for Windows 原生曲库，支持歌单与红心双向同步、原生无损播放、高清封面与歌词插件协作",
+  "description": "将 Emby 音乐库（歌曲、专辑、艺术家头图、歌单、收藏与最近新增智能歌单）直接同步到 Salt Player for Windows 原生曲库，支持三语界面即时切换、后台定时同步、双向同步、原生无损播放与歌词插件协作",
   "mainClass": "io.github.ryanrrt.spw.emby.EmbyPlugin",
   "targetSpwVersion": "1.20.0",
   "permissions": [

@@ -104,6 +104,7 @@ def main():
                 "clean",
                 "classes",
                 "coreTest",
+                "i18nTest",
                 "syncTest",
                 "viewRequestTest",
                 "credentialStoreTest",
@@ -179,6 +180,15 @@ def main():
             "-cp",
             classes,
             "io.github.ryanrrt.spw.emby.CoreTest",
+        ]
+    )
+    run(
+        [
+            pathlib.Path(args.jdk) / "bin/java.exe",
+            "-ea",
+            "-cp",
+            classes,
+            "io.github.ryanrrt.spw.emby.i18n.I18nTest",
         ]
     )
     run(

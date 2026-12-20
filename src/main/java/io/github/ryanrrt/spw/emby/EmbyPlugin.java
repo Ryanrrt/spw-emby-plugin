@@ -9,6 +9,8 @@ import io.github.ryanrrt.spw.emby.credentials.CredentialStore;
 import io.github.ryanrrt.spw.emby.host.NativeCoverBridge;
 import io.github.ryanrrt.spw.emby.host.NativeLibraryBridge;
 import io.github.ryanrrt.spw.emby.host.ReflectiveHost;
+import io.github.ryanrrt.spw.emby.i18n.HostLocale;
+import io.github.ryanrrt.spw.emby.i18n.I18n;
 import io.github.ryanrrt.spw.emby.sync.NativeLibraryPort;
 import java.nio.file.Path;
 
@@ -35,6 +37,7 @@ public final class EmbyPlugin extends SpwPlugin {
     @Override
     public synchronized void start() {
         if (session != null) return;
+        HostLocale.install(getClass().getClassLoader());
         if (!WorkshopApi.manager().isPermissionGranted(PluginPermission.CLASS_TRANSFORM)) {
             showConfigurationHelp();
             System.out.println("[SPW Emby] Native integration disabled: permission not granted");
@@ -81,7 +84,7 @@ public final class EmbyPlugin extends SpwPlugin {
                                             .getConfig()
                                             .getConfigPath()
                                             .getParent()));
-            System.out.println("[SPW Emby] Plugin started (v0.3.0 native library sync)");
+            System.out.println("[SPW Emby] Plugin started (v0.4.0 native library sync)");
         } catch (Exception | LinkageError e) {
             if (coverBridge != null) {
                 coverBridge.close();
@@ -107,9 +110,7 @@ public final class EmbyPlugin extends SpwPlugin {
 
     public static void showConfigurationHelp() {
         WorkshopApi.ui()
-                .toast(
-                        "Emby 页面需要“允许修改应用行为与界面”权限。请停用后重新启用并勾选；已授权仍无页面时，请检查宿主适配错误并反馈 SPW 版本。",
-                        WorkshopApi.Ui.ToastType.Warning);
+                .toast(I18n.current().permissionHelpToast, WorkshopApi.Ui.ToastType.Warning);
     }
 
     @Override
