@@ -9,6 +9,7 @@ import io.github.ryanrrt.spw.emby.credentials.CredentialStore;
 import io.github.ryanrrt.spw.emby.host.NativeCoverBridge;
 import io.github.ryanrrt.spw.emby.host.NativeLibraryBridge;
 import io.github.ryanrrt.spw.emby.host.ReflectiveHost;
+import io.github.ryanrrt.spw.emby.host.TagParserCoverBridge;
 import io.github.ryanrrt.spw.emby.i18n.HostLocale;
 import io.github.ryanrrt.spw.emby.i18n.I18n;
 import io.github.ryanrrt.spw.emby.sync.NativeLibraryPort;
@@ -22,6 +23,7 @@ public final class EmbyPlugin extends SpwPlugin {
     private final PluginContext context;
     private volatile AppSession session;
     private volatile NativeCoverBridge coverBridge;
+    private volatile TagParserCoverBridge tagCoverBridge;
 
     public EmbyPlugin(PluginContext context) {
         super(context);
@@ -32,6 +34,12 @@ public final class EmbyPlugin extends SpwPlugin {
     static String loadLyricsForLocation(String location) {
         AppSession current = activeSession;
         return current == null ? null : current.loadLyricsForExtension(location);
+    }
+
+    /** 供 EmbyPlaybackExtension 在切歌瞬间立刻唤醒封面与 SMTC 刷新。 */
+    static void notifyTrackChanged(String location) {
+        AppSession current = activeSession;
+        if (current != null) current.triggerMetadataRefresh(location);
     }
 
     @Override
@@ -72,6 +80,17 @@ public final class EmbyPlugin extends SpwPlugin {
                 System.err.println(
                         "[SPW Emby] Native Coil3 cover bridge unavailable: " + e.getMessage());
             }
+            try {
+                TagParserCoverBridge tagBridge =
+                        new TagParserCoverBridge(
+                                loader, root, session::resolveArtworkBytesForTrackId);
+                tagBridge.install();
+                tagCoverBridge = tagBridge;
+            } catch (Exception | LinkageError e) {
+                System.err.println(
+                        "[SPW Emby] TagParser cover snapshot bridge unavailable: "
+                                + e.getMessage());
+            }
             Class.forName("io.github.ryanrrt.spw.emby.ui.NativeUiHost")
                     .getMethod("install", String.class, AppSession.class, CredentialStore.class)
                     .invoke(
@@ -84,8 +103,12 @@ public final class EmbyPlugin extends SpwPlugin {
                                             .getConfig()
                                             .getConfigPath()
                                             .getParent()));
-            System.out.println("[SPW Emby] Plugin started (v0.4.0 native library sync)");
+            System.out.println("[SPW Emby] Plugin started (v0.4.1 native library sync)");
         } catch (Exception | LinkageError e) {
+            if (tagCoverBridge != null) {
+                tagCoverBridge.close();
+                tagCoverBridge = null;
+            }
             if (coverBridge != null) {
                 coverBridge.close();
                 coverBridge = null;
@@ -116,6 +139,13 @@ public final class EmbyPlugin extends SpwPlugin {
     @Override
     public synchronized void stop() {
         if (session == null) return;
+        if (tagCoverBridge != null) {
+            try {
+                tagCoverBridge.close();
+            } finally {
+                tagCoverBridge = null;
+            }
+        }
         if (coverBridge != null) {
             try {
                 coverBridge.close();

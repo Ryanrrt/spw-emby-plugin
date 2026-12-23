@@ -358,7 +358,7 @@ public final class ReflectiveHost implements HostAdapter {
                             try {
                                 synchronized (metadataCommitLock) {
                                     if (!valid.check()) return false;
-                                    return target.publish(prepared, itemId, valid);
+                                    return target.publish(prepared, itemNow, itemId, valid);
                                 }
                             } finally {
                                 prepared.close();

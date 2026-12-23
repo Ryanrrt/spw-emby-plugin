@@ -249,6 +249,13 @@ public final class I18n {
         public final String confirmClearPrompt;
         public final String btnConfirmClear;
         public final String cacheUsageSummaryFmt;
+        public final String btnOpenDataDir;
+        public final String noticeOpenDataDirFailedFmt;
+        public final String btnRefreshEmbyLibrary;
+        public final String btnRefreshingEmbyLibrary;
+        public final String noticeEmbyLibraryRefreshTriggered;
+        public final String errAdminRequired;
+        public final String errRefreshLibraryFailedFmt;
 
         // Sync Options
         public final String optionsCardTitle;
@@ -268,6 +275,9 @@ public final class I18n {
         public final String optRecentPlaylistDesc;
         public final String optEmbyLyricsTitle;
         public final String optEmbyLyricsDesc;
+        public final String optAdminActionsTitle;
+        public final String optAdminActionsDesc;
+        public final String optAdminActionsNotAdminDesc;
         public final String optBiSyncTitle;
         public final String optBiSyncDesc;
         public final String optAutoPushTitle;
@@ -486,6 +496,13 @@ public final class I18n {
             this.confirmClearPrompt = b.confirmClearPrompt;
             this.btnConfirmClear = b.btnConfirmClear;
             this.cacheUsageSummaryFmt = b.cacheUsageSummaryFmt;
+            this.btnOpenDataDir = b.btnOpenDataDir;
+            this.noticeOpenDataDirFailedFmt = b.noticeOpenDataDirFailedFmt;
+            this.btnRefreshEmbyLibrary = b.btnRefreshEmbyLibrary;
+            this.btnRefreshingEmbyLibrary = b.btnRefreshingEmbyLibrary;
+            this.noticeEmbyLibraryRefreshTriggered = b.noticeEmbyLibraryRefreshTriggered;
+            this.errAdminRequired = b.errAdminRequired;
+            this.errRefreshLibraryFailedFmt = b.errRefreshLibraryFailedFmt;
             this.optionsCardTitle = b.optionsCardTitle;
             this.optionsSelectLibrariesHint = b.optionsSelectLibrariesHint;
             this.optAutoSyncTitle = b.optAutoSyncTitle;
@@ -503,6 +520,9 @@ public final class I18n {
             this.optRecentPlaylistDesc = b.optRecentPlaylistDesc;
             this.optEmbyLyricsTitle = b.optEmbyLyricsTitle;
             this.optEmbyLyricsDesc = b.optEmbyLyricsDesc;
+            this.optAdminActionsTitle = b.optAdminActionsTitle;
+            this.optAdminActionsDesc = b.optAdminActionsDesc;
+            this.optAdminActionsNotAdminDesc = b.optAdminActionsNotAdminDesc;
             this.optBiSyncTitle = b.optBiSyncTitle;
             this.optBiSyncDesc = b.optBiSyncDesc;
             this.optAutoPushTitle = b.optAutoPushTitle;
@@ -675,6 +695,14 @@ public final class I18n {
             return String.format(Locale.ROOT, pushTrackCountFmt, count);
         }
 
+        public String noticeOpenDataDirFailed(String reason) {
+            return String.format(Locale.ROOT, noticeOpenDataDirFailedFmt, reason);
+        }
+
+        public String errRefreshLibraryFailed(String reason) {
+            return String.format(Locale.ROOT, errRefreshLibraryFailedFmt, reason);
+        }
+
         private static final class Builder {
             String permissionHelpToast, hostThemeUnavailable, sidebarUnavailableNotice;
             String errCredentialsIncomplete, errInvalidServerAddress, errConnectionClosedReconnect;
@@ -733,6 +761,9 @@ public final class I18n {
             String metricTracksValueFmt, metricArtistsValueFmt, metricPlaylistsValueFmt;
             String labelLastSyncCompactFmt, btnSyncing, btnSyncNow, btnClearImported;
             String confirmClearPrompt, btnConfirmClear, cacheUsageSummaryFmt;
+            String btnOpenDataDir, noticeOpenDataDirFailedFmt;
+            String btnRefreshEmbyLibrary, btnRefreshingEmbyLibrary;
+            String noticeEmbyLibraryRefreshTriggered, errAdminRequired, errRefreshLibraryFailedFmt;
             String optionsCardTitle, optionsSelectLibrariesHint;
             String optAutoSyncTitle, optAutoSyncDesc;
             String optScheduledSyncTitle, optScheduledSyncDesc;
@@ -741,6 +772,7 @@ public final class I18n {
             String optFavPlaylistTitle, optFavPlaylistDesc;
             String optRecentPlaylistTitle, optRecentPlaylistDesc;
             String optEmbyLyricsTitle, optEmbyLyricsDesc;
+            String optAdminActionsTitle, optAdminActionsDesc, optAdminActionsNotAdminDesc;
             String optBiSyncTitle, optBiSyncDesc;
             String optAutoPushTitle, optAutoPushDesc;
             String pushCardTitle, pushCardDesc, btnRefreshPlaylists;
@@ -965,6 +997,13 @@ public final class I18n {
         b.confirmClearPrompt = "确认从 SPW 曲库移除所有由 Emby 导入的歌曲与同步歌单？（绝不删除任何本地音乐文件或自建歌单）";
         b.btnConfirmClear = "确认清除";
         b.cacheUsageSummaryFmt = "音频缓存 %s / %s · 封面缓存 %s / %s";
+        b.btnOpenDataDir = "打开数据目录";
+        b.noticeOpenDataDirFailedFmt = "无法打开数据目录：%s";
+        b.btnRefreshEmbyLibrary = "刷新 Emby 媒体库";
+        b.btnRefreshingEmbyLibrary = "正在通知 Emby…";
+        b.noticeEmbyLibraryRefreshTriggered = "已触发 Emby 服务端扫描媒体库，稍后可点击同步获取变更。";
+        b.errAdminRequired = "当前账号不是 Emby 管理员或未开启管理员操作开关";
+        b.errRefreshLibraryFailedFmt = "触发 Emby 扫库失败：%s";
 
         b.optionsCardTitle = "同步范围与双向同步选项";
         b.optionsSelectLibrariesHint = "选择要同步的 Emby 音乐库（不勾选具体库即同步全部音乐库）";
@@ -983,6 +1022,9 @@ public final class I18n {
         b.optRecentPlaylistDesc = "按 Emby 入库时间自动生成只读歌单「Emby 最近新增」，方便快速回听刚入库的新专辑与单曲。";
         b.optEmbyLyricsTitle = "启用 Emby 歌词提供（支持与歌词插件协作）";
         b.optEmbyLyricsDesc = "开启时优先从 Emby 读取外挂 .lrc 与内嵌歌词；关闭后完全交由 SPW 及第三方歌词插件处理。";
+        b.optAdminActionsTitle = "允许 Emby 管理员操作（默认关闭）";
+        b.optAdminActionsDesc = "开启后可在同步控制台一键触发 Emby 服务端扫描刷新媒体库（需登录 Emby 管理员账号）。";
+        b.optAdminActionsNotAdminDesc = "当前登录的 Emby 账号不是管理员，无法开启管理员操作。";
         b.optBiSyncTitle = "启用红心与歌单双向同步";
         b.optBiSyncDesc = "在 SPW 原生界面对 Emby 歌曲/艺术家点红心，或向已同步歌单增删曲目时，自动写回 Emby 服务器。";
         b.optAutoPushTitle = "自动推送新建的纯 Emby 歌单";
@@ -1217,6 +1259,13 @@ public final class I18n {
         b.confirmClearPrompt = "確定要從 SPW 移除所有由 Emby 匯入的歌曲與同步播放清單嗎？（絕不會刪除任何本機音樂或自建播放清單）";
         b.btnConfirmClear = "確定清除";
         b.cacheUsageSummaryFmt = "音訊快取 %s / %s · 封面快取 %s / %s";
+        b.btnOpenDataDir = "開啟資料目錄";
+        b.noticeOpenDataDirFailedFmt = "無法開啟資料目錄：%s";
+        b.btnRefreshEmbyLibrary = "掃描 Emby 媒體庫";
+        b.btnRefreshingEmbyLibrary = "正在通知 Emby…";
+        b.noticeEmbyLibraryRefreshTriggered = "已通知 Emby 伺服器掃描媒體庫，稍後可點選同步取得最新變動。";
+        b.errAdminRequired = "目前帳號沒有 Emby 管理員權限，或尚未開啟管理員操作開關";
+        b.errRefreshLibraryFailedFmt = "觸發 Emby 媒體庫掃描失敗：%s";
 
         b.optionsCardTitle = "同步範圍與雙向同步設定";
         b.optionsSelectLibrariesHint = "選擇要同步的 Emby 音樂庫（若未指定則同步全部音樂庫）";
@@ -1235,6 +1284,9 @@ public final class I18n {
         b.optRecentPlaylistDesc = "依照 Emby 新增時間自動整理唯讀播放清單「Emby 最近新增」，方便快速回聽剛加入的新專輯與單曲。";
         b.optEmbyLyricsTitle = "啟用 Emby 歌詞提供（支援與歌詞外掛協作）";
         b.optEmbyLyricsDesc = "開啟時會優先從 Emby 讀取獨立 .lrc 檔案與內嵌歌詞；關閉後則完全交給 SPW 與其他第三方歌詞外掛處理。";
+        b.optAdminActionsTitle = "允許 Emby 管理員操作（預設關閉）";
+        b.optAdminActionsDesc = "開啟後可在同步控制台直接觸發 Emby 伺服器掃描更新媒體庫（需登入 Emby 管理員帳號）。";
+        b.optAdminActionsNotAdminDesc = "目前登入的 Emby 帳號沒有管理員權限，無法開啟這項功能。";
         b.optBiSyncTitle = "啟用最愛與播放清單雙向同步";
         b.optBiSyncDesc = "在 SPW 原生介面變更 Emby 歌曲或藝術家的最愛狀態，或在已同步播放清單內增減曲目時，自動同步回 Emby 伺服器。";
         b.optAutoPushTitle = "自動推送新建的純 Emby 播放清單";
@@ -1477,6 +1529,14 @@ public final class I18n {
                 "Remove all Emby-imported tracks and synced playlists from SPW? (Local music files and local playlists are never touched.)";
         b.btnConfirmClear = "Confirm Clear";
         b.cacheUsageSummaryFmt = "Audio cache %s / %s · Artwork cache %s / %s";
+        b.btnOpenDataDir = "Open Data Folder";
+        b.noticeOpenDataDirFailedFmt = "Unable to open data folder: %s";
+        b.btnRefreshEmbyLibrary = "Scan Emby Library";
+        b.btnRefreshingEmbyLibrary = "Triggering scan…";
+        b.noticeEmbyLibraryRefreshTriggered =
+                "Triggered Emby server library scan. Sync again shortly to pull updates.";
+        b.errAdminRequired = "Administrator privileges and the admin actions toggle are required.";
+        b.errRefreshLibraryFailedFmt = "Failed to trigger Emby library scan: %s";
 
         b.optionsCardTitle = "Sync Scope & Two-Way Sync Options";
         b.optionsSelectLibrariesHint = "Select Emby music libraries to sync (leave unselected to sync all libraries)";
@@ -1495,6 +1555,9 @@ public final class I18n {
         b.optRecentPlaylistDesc = "Generate a read-only playlist of the 50 most recently added Emby tracks for quick listening.";
         b.optEmbyLyricsTitle = "Enable Emby lyrics provider (works with lyrics plugins)";
         b.optEmbyLyricsDesc = "When enabled, loads external .lrc and embedded lyrics from Emby first; disable to delegate 100% to SPW and third-party lyrics plugins.";
+        b.optAdminActionsTitle = "Allow Emby administrator actions (Off by default)";
+        b.optAdminActionsDesc = "Enables triggering an Emby server library scan from the Sync Console (requires an Emby admin account).";
+        b.optAdminActionsNotAdminDesc = "The signed-in Emby account is not an administrator; admin actions are unavailable.";
         b.optBiSyncTitle = "Two-way sync for favorites & playlists";
         b.optBiSyncDesc = "Write favorite toggles and synced playlist edits from SPW back to your Emby server automatically.";
         b.optAutoPushTitle = "Auto-push new Emby-only playlists";

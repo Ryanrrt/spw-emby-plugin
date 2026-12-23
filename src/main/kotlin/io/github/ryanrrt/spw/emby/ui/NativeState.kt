@@ -58,6 +58,9 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
     var syncFavoritesAsPlaylist by mutableStateOf(true)
     var syncRecentAsPlaylist by mutableStateOf(false)
     var enableEmbyLyrics by mutableStateOf(true)
+    var enableAdminActions by mutableStateOf(false)
+    var isEmbyAdmin by mutableStateOf(false)
+    var refreshingEmbyLibrary by mutableStateOf(false)
     var bidirectionalSync by mutableStateOf(true)
     var autoPushNewPlaylists by mutableStateOf(false)
     var selectedSyncLibraryIds by mutableStateOf<Set<String>>(emptySet())
@@ -183,6 +186,39 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
         }
     }
 
+    fun openDataDirectory() {
+        val err = session.openDataDirectory()
+        if (err != null && !closed) {
+            error = true
+            statusOverride = err
+        }
+    }
+
+    fun refreshEmbyLibrary() {
+        if (!connected || !isEmbyAdmin || !enableAdminActions || refreshingEmbyLibrary) return
+        refreshingEmbyLibrary = true
+        syncError = false
+        syncOverride = I18n.current().btnRefreshingEmbyLibrary
+        session.refreshEmbyLibrary(
+            { msg ->
+                if (!closed) {
+                    refreshingEmbyLibrary = false
+                    syncError = false
+                    syncOverride = msg
+                    statusOverride = msg
+                }
+            },
+            { err ->
+                if (!closed) {
+                    refreshingEmbyLibrary = false
+                    syncError = true
+                    syncOverride = err
+                    statusOverride = err
+                }
+            },
+        )
+    }
+
     fun refreshSyncSnapshot() {
         val syncStore = session.syncStore()
         synchronized(syncStore) {
@@ -197,6 +233,7 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
             syncFavoritesAsPlaylist = st.syncFavoritesAsPlaylist
             syncRecentAsPlaylist = st.syncRecentAsPlaylist
             enableEmbyLyrics = st.enableEmbyLyrics
+            enableAdminActions = st.enableAdminActions
             bidirectionalSync = st.bidirectionalSync
             autoPushNewPlaylists = st.autoPushNewPlaylists
             selectedSyncLibraryIds = st.selectedLibraryIds.toSet()
@@ -255,6 +292,10 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
     fun setEnableEmbyLyricsOption(enabled: Boolean) {
         updateSyncConfig { it.enableEmbyLyrics = enabled }
         session.clearLyricsCache()
+    }
+
+    fun setEnableAdminActionsOption(enabled: Boolean) {
+        updateSyncConfig { it.enableAdminActions = enabled }
     }
 
     fun setBidirectionalSyncOption(enabled: Boolean) {
@@ -435,6 +476,8 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
         selected = -1
         more = false
         connected = false
+        isEmbyAdmin = false
+        refreshingEmbyLibrary = false
         serverSummary = ""
         busy = true
         statusOverride = I18n.current().statusConnecting
@@ -456,6 +499,7 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
             accountExpanded = false
             busy = false
             username = auth.username()
+            isEmbyAdmin = auth.administrator()
             serverSummary = auth.summary()
             statusOverride = null
             credentialSaving = save
@@ -539,6 +583,8 @@ class NativeState(val session: AppSession, private val store: CredentialStore) :
                 ++generation
                 session.disconnect()
                 connected = false
+                isEmbyAdmin = false
+                refreshingEmbyLibrary = false
                 restoring = false
                 accountExpanded = true
                 credentialError = false

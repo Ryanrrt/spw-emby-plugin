@@ -98,6 +98,7 @@ public final class MockEmbyServer implements AutoCloseable {
 
     public final List<SessionReport> reports = new CopyOnWriteArrayList<>();
     public final List<FavoriteCall> favoriteCalls = new CopyOnWriteArrayList<>();
+    public final AtomicInteger libraryRefreshCalls = new AtomicInteger();
     public final Map<String, MockSong> songs = new ConcurrentHashMap<>();
     public final List<String> songOrder = new CopyOnWriteArrayList<>();
     public final Map<String, MockArtist> artists =
@@ -212,7 +213,7 @@ public final class MockEmbyServer implements AutoCloseable {
                                     + VALID_USER_ID
                                     + "\",\"Name\":\""
                                     + VALID_USER
-                                    + "\"}}");
+                                    + "\",\"Policy\":{\"IsAdministrator\":true}}}");
                 } else {
                     send(ex, 401, "text/plain", "Unauthorized");
                 }
@@ -229,7 +230,17 @@ public final class MockEmbyServer implements AutoCloseable {
                 sendJson(
                         ex,
                         200,
-                        "{\"Id\":\"" + VALID_USER_ID + "\",\"Name\":\"" + VALID_USER + "\"}");
+                        "{\"Id\":\""
+                                + VALID_USER_ID
+                                + "\",\"Name\":\""
+                                + VALID_USER
+                                + "\",\"Policy\":{\"IsAdministrator\":true}}");
+                return;
+            }
+            if (rawPath.equals("/Library/Refresh") && "POST".equalsIgnoreCase(method)) {
+                libraryRefreshCalls.incrementAndGet();
+                ex.sendResponseHeaders(204, -1);
+                ex.close();
                 return;
             }
             if (rawPath.equals("/Users/" + VALID_USER_ID + "/Views")) {

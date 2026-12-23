@@ -1106,8 +1106,17 @@ private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
                 ) {
                     confirmClear = true
                 }
+                if (s.connected && s.isEmbyAdmin && s.enableAdminActions) {
+                    Action(
+                        if (s.refreshingEmbyLibrary) t.btnRefreshingEmbyLibrary
+                        else t.btnRefreshEmbyLibrary,
+                        enabled = !s.syncing && !s.refreshingEmbyLibrary,
+                    ) {
+                        s.refreshEmbyLibrary()
+                    }
+                }
             }
-            // 磁盘缓存占用可视化条
+            // 磁盘缓存占用可视化条 + 数据目录快捷入口
             Row(
                 Modifier.fillMaxWidth()
                     .clip(controlShape)
@@ -1129,7 +1138,10 @@ private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
                     size = 12,
                     singleLine = true,
                 )
-                Action(t.btnClearCache) { s.clearCache() }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Action(t.btnOpenDataDir) { s.openDataDirectory() }
+                    Action(t.btnClearCache) { s.clearCache() }
+                }
             }
             if (confirmClear) {
                 Row(
@@ -1287,6 +1299,16 @@ private fun SyncConsolePanel(s: NativeState, wide: Boolean) {
                 enabled = !s.syncing && s.bidirectionalSync,
             ) {
                 s.setAutoPushNewPlaylistsOption(it)
+            }
+            OptionCheckbox(
+                title = t.optAdminActionsTitle,
+                subtitle =
+                    if (s.connected && !s.isEmbyAdmin) t.optAdminActionsNotAdminDesc
+                    else t.optAdminActionsDesc,
+                checked = s.enableAdminActions && (!s.connected || s.isEmbyAdmin),
+                enabled = !s.syncing && (!s.connected || s.isEmbyAdmin),
+            ) {
+                s.setEnableAdminActionsOption(it)
             }
         }
 

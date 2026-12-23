@@ -45,6 +45,7 @@ public final class SyncStateStore {
         public boolean syncRecentAsPlaylist = false;
         public int autoSyncIntervalMinutes = 0;
         public boolean enableEmbyLyrics = true;
+        public boolean enableAdminActions = false;
         public boolean bidirectionalSync = true;
         public boolean autoPushNewPlaylists = false;
         public long lastSyncEpochMs = 0L;
@@ -141,6 +142,8 @@ public final class SyncStateStore {
             }
             if (root.containsKey("enableEmbyLyrics"))
                 state.enableEmbyLyrics = Json.bool(root, "enableEmbyLyrics");
+            if (root.containsKey("enableAdminActions"))
+                state.enableAdminActions = Json.bool(root, "enableAdminActions");
             if (root.containsKey("bidirectionalSync"))
                 state.bidirectionalSync = Json.bool(root, "bidirectionalSync");
             if (root.containsKey("autoPushNewPlaylists"))
@@ -206,6 +209,7 @@ public final class SyncStateStore {
         sb.append(",\"syncRecentAsPlaylist\":").append(state.syncRecentAsPlaylist);
         sb.append(",\"autoSyncIntervalMinutes\":").append(state.autoSyncIntervalMinutes);
         sb.append(",\"enableEmbyLyrics\":").append(state.enableEmbyLyrics);
+        sb.append(",\"enableAdminActions\":").append(state.enableAdminActions);
         sb.append(",\"bidirectionalSync\":").append(state.bidirectionalSync);
         sb.append(",\"autoPushNewPlaylists\":").append(state.autoPushNewPlaylists);
         sb.append(",\"lastSyncEpochMs\":").append(state.lastSyncEpochMs);

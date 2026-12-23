@@ -23,6 +23,12 @@ public final class HostBindingsTest {
             Class<?> localeVerifier = Class.forName("io.github.ryanrrt.spw.emby.i18n.HostLocale");
             localeVerifier.getDeclaredMethod("verify", ClassLoader.class).invoke(null, loader);
             System.out.println("PASS dynamic SPW AppConfig languageTag binding against supplied SPW host");
+
+            Class<?> tagCoverVerifier =
+                    Class.forName("io.github.ryanrrt.spw.emby.host.TagParserCoverBridge");
+            tagCoverVerifier.getDeclaredMethod("verify", ClassLoader.class).invoke(null, loader);
+            System.out.println(
+                    "PASS live TagParser.readImageToByteArray cover snapshot verification against supplied SPW host");
         }
     }
 }

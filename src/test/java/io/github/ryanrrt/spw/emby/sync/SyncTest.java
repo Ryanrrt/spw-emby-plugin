@@ -234,6 +234,7 @@ public final class SyncTest {
             st.syncRecentAsPlaylist = true;
             st.autoSyncIntervalMinutes = 30;
             st.enableEmbyLyrics = false;
+            st.enableAdminActions = true;
             st.autoPushNewPlaylists = true;
             st.lastSyncEpochMs = 1730000000000L;
             st.putTrack(new SyncedTrack("spw-emby-abc", "s1", "ms-1", "alb-1", "t1", true));
@@ -253,8 +254,11 @@ public final class SyncTest {
             check(r.selectedLibraryIds.equals(List.of("lib-1", "lib-2")), "selectedLibraryIds persisted");
             check(!r.autoSyncOnStartup && r.autoPushNewPlaylists, "booleans persisted");
             check(
-                    r.syncRecentAsPlaylist && r.autoSyncIntervalMinutes == 30 && !r.enableEmbyLyrics,
-                    "v0.3.1 options persisted");
+                    r.syncRecentAsPlaylist
+                            && r.autoSyncIntervalMinutes == 30
+                            && !r.enableEmbyLyrics
+                            && r.enableAdminActions,
+                    "v0.3.1 & v0.4.1 options persisted");
             check(r.lastSyncEpochMs == 1730000000000L, "lastSyncEpochMs persisted");
             check(reloaded.findTrackByEmbyId("s1").lastSyncedFavorite(), "track baseline persisted");
             check(reloaded.findArtistByName("Hikaru Utada").coverTag().equals("atag-1"), "artist persisted");

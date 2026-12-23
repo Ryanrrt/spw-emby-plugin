@@ -122,8 +122,107 @@ public final class AppSession implements AutoCloseable {
         return syncStore;
     }
 
+    public Executor coverExecutor() {
+        return network;
+    }
+
+    public Path stateDir() {
+        return stateDir;
+    }
+
     public boolean librarySyncAvailable() {
         return syncEngine != null;
+    }
+
+    /** 供 EmbyPlaybackExtension 在切歌瞬间立刻唤醒封面与 SMTC 刷新（消除 500ms 轮询延迟）。 */
+    public void triggerMetadataRefresh(String location) {
+        if (closed || client == null || hostWorker.isShutdown()) return;
+        if (location != null && !location.isBlank()) {
+            LoopbackServer server = streams;
+            boolean owned =
+                    EmbyUri.isEmbyUri(location) || (server != null && server.owns(location));
+            if (!owned) return;
+        }
+        try {
+            hostWorker.execute(this::refreshMetadata);
+            hostWorker.schedule(this::refreshMetadata, 120, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException ignored) {
+        }
+    }
+
+    /**
+     * 供 WorkshopLibraryCoverBridge（SPW-island / spw-folia 等第三方插件）按 SPW trackId 解析 Emby 封面：
+     * 同时支持已同步到 SPW 原生曲库的歌曲与「在线快览」正在播放的临时队列歌曲。
+     */
+    public byte[] resolveArtworkBytesForTrackId(String spwTrackId) {
+        if (closed || spwTrackId == null || spwTrackId.isBlank()) return null;
+        EmbyClient current = client;
+        if (current == null) return null;
+        SyncedTrack synced = syncStore.findTrackBySpwId(spwTrackId);
+        if (synced != null && !synced.embySongId().isBlank()) {
+            String uri = EmbyUri.songUri(current.identity(), synced.embySongId());
+            return resolveArtworkBytes(uri);
+        }
+        String identity = current.identity();
+        for (Map<String, Song> pool : List.of(queueSongs, playbackSongs)) {
+            for (Song song : pool.values()) {
+                if (spwTrackId.equals(EmbyUri.trackId(identity, song.id()))) {
+                    return resolveArtworkBytes(EmbyUri.songUri(identity, song.id()));
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 触发 Emby 服务端扫描媒体库（需登录 Emby 管理员账号且用户显式勾选管理员操作开关）。 */
+    public void refreshEmbyLibrary(Consumer<String> success, Consumer<String> failure) {
+        EmbyClient current = client;
+        long generation = epoch.get();
+        if (closed || current == null) {
+            failure.accept(I18n.current().errConnectFirst);
+            return;
+        }
+        boolean adminEnabled;
+        synchronized (syncStore) {
+            adminEnabled = syncStore.snapshot().enableAdminActions;
+        }
+        if (!current.isAdministrator() || !adminEnabled) {
+            failure.accept(I18n.current().errAdminRequired);
+            return;
+        }
+        network.execute(
+                () -> {
+                    try {
+                        current.refreshLibrary();
+                        String msg = I18n.current().noticeEmbyLibraryRefreshTriggered;
+                        deliver(generation, () -> success.accept(msg));
+                    } catch (Exception e) {
+                        recordError("refreshEmbyLibrary", e);
+                        deliver(
+                                generation,
+                                () ->
+                                        failure.accept(
+                                                I18n.current().errRefreshLibraryFailed(safe(e))));
+                    }
+                });
+    }
+
+    /** 在系统文件资源管理器中打开插件数据目录（缓存、配置与 last-error.log）。 */
+    public String openDataDirectory() {
+        if (stateDir == null) return null;
+        try {
+            java.nio.file.Files.createDirectories(stateDir);
+            if (java.awt.Desktop.isDesktopSupported()
+                    && java.awt.Desktop.getDesktop()
+                            .isSupported(java.awt.Desktop.Action.OPEN)) {
+                java.awt.Desktop.getDesktop().open(stateDir.toFile());
+            } else {
+                new ProcessBuilder("explorer.exe", stateDir.toAbsolutePath().toString()).start();
+            }
+            return null;
+        } catch (Exception e) {
+            return I18n.current().noticeOpenDataDirFailed(safe(e));
+        }
     }
 
     /** 供 ReflectiveHost 在播放 SPW 原生曲库中的 https://spw-emby.local/... 歌曲时动态解析回环流 URL。 */

@@ -59,8 +59,12 @@ public final class NativeStateTest {
                 state.setPassword("secret123");
                 state.setAllowHttp(true);
                 state.login();
-                waitUntil(() -> state.getConnected() && !state.getBusy(), "Connected and loaded albums");
-                check(state.getCollections().size() == 1, "Album loaded");
+                waitUntil(
+                        () ->
+                                state.getConnected()
+                                        && !state.getBusy()
+                                        && state.getCollections().size() == 1,
+                        "Connected and loaded albums");
                 waitUntil(() -> state.getLibraries().size() == 3, "Music libraries loaded (ALL + 2)");
 
                 state.selectLibrary(state.getLibraries().get(2));

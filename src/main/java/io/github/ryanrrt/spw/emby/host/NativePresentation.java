@@ -16,7 +16,9 @@ final class NativePresentation {
     private final Object service, monitor, cache, lock;
     private final Field imageOwner;
     private final Class<?> ownerType, monitorType;
-    private final Method sourceChanged, updateImage;
+    private final Method sourceChanged, updateImage, updateJmtc;
+    private final Object emptyCoroutineContext;
+    private final Class<?> continuationType;
     private Object ours, ourDocument;
     private final LyricsBindings lyrics;
     private final Field emitterField;
@@ -128,6 +130,24 @@ final class NativePresentation {
                 reflection.type("com.xuncorp.voxzen.service.PlaybackMonitorKt"),
                 reflection.type("com.xuncorp.voxzen.service.PlaybackMonitor"),
                 owner);
+        if (resolveUpdateJmtc(
+                        service,
+                        reflection.type("com.xuncorp.pisces.PiscesMediaItem"),
+                        reflection.type("kotlin.coroutines.Continuation"))
+                == null) {
+            throw new ReflectiveOperationException("PlaybackService.updateJMTC method not found");
+        }
+    }
+
+    private static Method resolveUpdateJmtc(
+            Class<?> service, Class<?> mediaItemType, Class<?> continuationType) {
+        try {
+            Method m = service.getDeclaredMethod("updateJMTC", mediaItemType, continuationType);
+            m.setAccessible(true);
+            return m;
+        } catch (NoSuchMethodException ignored) {
+            return null;
+        }
     }
 
     final class Prepared implements AutoCloseable {
@@ -169,6 +189,14 @@ final class NativePresentation {
                         ownerType);
         imageOwner = field("imageBitmapOwner");
         lock = field("imageBitmapOwnerLock").get(service);
+        continuationType = type("kotlin.coroutines.Continuation");
+        emptyCoroutineContext =
+                type("kotlin.coroutines.EmptyCoroutineContext").getField("INSTANCE").get(null);
+        updateJmtc =
+                resolveUpdateJmtc(
+                        service.getClass(),
+                        type("com.xuncorp.pisces.PiscesMediaItem"),
+                        continuationType);
     }
 
     private Class<?> type(String name) throws Exception {
@@ -227,7 +255,8 @@ final class NativePresentation {
         }
     }
 
-    boolean publish(Prepared prepared, String mediaItemId, Current current) throws Exception {
+    boolean publish(Prepared prepared, Object mediaItem, String mediaItemId, Current current)
+            throws Exception {
         try {
             synchronized (lock) {
                 if (!current.check()) return false;
@@ -240,6 +269,7 @@ final class NativePresentation {
                 if (previous != null && previous != ours) ((AutoCloseable) previous).close();
             }
             if (!current.check()) return false;
+            boolean smtcUpdated = triggerJmtcUpdate(mediaItem);
             boolean lyricsApplied = false;
             if (prepared.document != null && isCurrentLyricsEmpty()) {
                 applyLyrics(prepared.document);
@@ -249,11 +279,41 @@ final class NativePresentation {
             System.out.println(
                     "[SPW Emby] Native metadata applied: cover="
                             + (ours != null)
+                            + ", smtc="
+                            + smtcUpdated
                             + ", lyricsFallback="
                             + lyricsApplied);
             return true;
         } finally {
             prepared.close();
+        }
+    }
+
+    /** 触发 SPW 内部 PlaybackService.updateJMTC(mediaItem)，将已更新的 Emby 封面同步至 Windows SMTC。 */
+    private boolean triggerJmtcUpdate(Object mediaItem) {
+        if (updateJmtc == null || mediaItem == null) return false;
+        try {
+            Object cont =
+                    Proxy.newProxyInstance(
+                            continuationType.getClassLoader(),
+                            new Class<?>[] {continuationType},
+                            (p, m, args) -> {
+                                if (m.getDeclaringClass() == Object.class) {
+                                    return switch (m.getName()) {
+                                        case "equals" -> p == args[0];
+                                        case "hashCode" -> System.identityHashCode(p);
+                                        default -> "spw-emby-jmtc-continuation";
+                                    };
+                                }
+                                if ("getContext".equals(m.getName())) return emptyCoroutineContext;
+                                return null;
+                            });
+            updateJmtc.invoke(service, mediaItem, cont);
+            return true;
+        } catch (Throwable e) {
+            System.err.println(
+                    "[SPW Emby] SMTC artwork refresh failed: " + e.getClass().getSimpleName());
+            return false;
         }
     }
 

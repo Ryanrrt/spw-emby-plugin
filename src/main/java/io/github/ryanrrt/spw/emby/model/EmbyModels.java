@@ -358,7 +358,18 @@ public final class EmbyModels {
             String username,
             String serverName,
             String serverVersion,
-            String serverId) {
+            String serverId,
+            boolean administrator) {
+
+        public AuthSession(
+                String accessToken,
+                String userId,
+                String username,
+                String serverName,
+                String serverVersion,
+                String serverId) {
+            this(accessToken, userId, username, serverName, serverVersion, serverId, false);
+        }
 
         public String summary() {
             StringBuilder s = new StringBuilder();

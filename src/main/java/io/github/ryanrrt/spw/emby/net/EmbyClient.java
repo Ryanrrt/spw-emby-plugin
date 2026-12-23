@@ -16,7 +16,7 @@ public final class EmbyClient implements AutoCloseable {
     public static final int PAGE_SIZE = 50;
     public static final int SYNC_PAGE_SIZE = 200;
     public static final String CLIENT_NAME = "SPW Emby";
-    public static final String CLIENT_VERSION = "0.4.0";
+    public static final String CLIENT_VERSION = "0.4.1";
 
     private final URI base;
     private final String deviceId;
@@ -26,6 +26,7 @@ public final class EmbyClient implements AutoCloseable {
     private volatile String serverName = "Emby";
     private volatile String serverVersion = "";
     private volatile String serverId = "";
+    private volatile boolean administrator;
     private volatile boolean lyricsApiUnsupported;
     private final Set<HttpURLConnection> connections = ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
@@ -131,6 +132,10 @@ public final class EmbyClient implements AutoCloseable {
 
     public String serverVersion() {
         return serverVersion;
+    }
+
+    public boolean isAdministrator() {
+        return administrator;
     }
 
     public static String hash(String text) {
@@ -302,15 +307,18 @@ public final class EmbyClient implements AutoCloseable {
         Map<String, Object> userObj = Json.object(res.get("User"));
         String uid = Json.str(userObj, "Id");
         String uname = Json.str(userObj, "Name");
+        boolean isAdmin = Json.bool(Json.object(userObj.get("Policy")), "IsAdministrator");
         String sid = Json.str(res, "ServerId");
         if (token.isBlank() || uid.isBlank())
             throw new ApiException(I18n.current().errAuthMissingToken);
         this.accessToken = token;
         this.userId = uid;
         this.username = uname.isBlank() ? user.trim() : uname;
+        this.administrator = isAdmin;
         if (!sid.isBlank()) this.serverId = sid;
         loadPublicInfo();
-        return new AuthSession(token, uid, this.username, serverName, serverVersion, serverId);
+        return new AuthSession(
+                token, uid, this.username, serverName, serverVersion, serverId, isAdmin);
     }
 
     /** 使用已保存的 AccessToken + UserId 校验会话是否有效。 */
@@ -320,11 +328,20 @@ public final class EmbyClient implements AutoCloseable {
                 Json.object(requestJson("GET", "Users/" + encodeSegment(userId), Map.of(), null));
         String uid = Json.str(userObj, "Id");
         String uname = Json.str(userObj, "Name");
+        boolean isAdmin = Json.bool(Json.object(userObj.get("Policy")), "IsAdministrator");
         if (uid.isBlank()) throw new ApiException(I18n.current().errSavedSessionExpired, 401);
         this.userId = uid;
         if (!uname.isBlank()) this.username = uname;
+        this.administrator = isAdmin;
         loadPublicInfo();
-        return new AuthSession(accessToken, uid, this.username, serverName, serverVersion, serverId);
+        return new AuthSession(
+                accessToken, uid, this.username, serverName, serverVersion, serverId, isAdmin);
+    }
+
+    /** 触发 Emby 服务端扫描刷新媒体库（需要 Emby 管理员账号权限）。 */
+    public void refreshLibrary() throws IOException {
+        requireAuth();
+        requestJson("POST", "Library/Refresh", Map.of(), null);
     }
 
     private void requireAuth() throws ApiException {

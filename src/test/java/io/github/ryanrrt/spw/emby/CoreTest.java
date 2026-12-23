@@ -4,6 +4,7 @@ import io.github.ryanrrt.spw.emby.host.HostAdapter;
 import io.github.ryanrrt.spw.emby.i18n.I18n;
 import io.github.ryanrrt.spw.emby.model.EmbyLyrics;
 import io.github.ryanrrt.spw.emby.model.EmbyModels;
+import io.github.ryanrrt.spw.emby.model.EmbyUri;
 import io.github.ryanrrt.spw.emby.net.EmbyClient;
 import io.github.ryanrrt.spw.emby.playback.EmbyPlaybackTracker;
 import io.github.ryanrrt.spw.emby.stream.*;
@@ -124,7 +125,10 @@ public final class CoreTest {
                 var client = new EmbyClient(server.baseUrl(), "dev-01", true)) {
             var auth = client.authenticate("ryan", "secret123".toCharArray());
             check(auth.userId().equals(server.validUserId()), "Authenticated userId");
+            check(auth.administrator(), "Authenticated admin policy parsed");
             check(auth.serverVersion().equals("4.10.0.40"), "Server version detected");
+            client.refreshLibrary();
+            check(server.libraryRefreshCalls.get() == 1, "Library refresh POST received");
 
             var libs = client.musicLibraries();
             check(libs.size() == 2 && libs.get(0).id().equals("lib-lossless"), "Music libraries filtered");
@@ -320,6 +324,39 @@ public final class CoreTest {
                     session.loadLyricsForExtension(s1Url) == null,
                     "Extension returns null when enableEmbyLyrics is false");
             session.syncStore().snapshot().enableEmbyLyrics = true;
+
+            // Cover resolution by SPW trackId (used by WorkshopLibraryCoverBridge for SPW-island / spw-folia)
+            String s1TrackId = EmbyUri.trackId(
+                    EmbyClient.hash(
+                            EmbyClient.normalize(server.baseUrl(), true).toASCIIString()
+                                    + "\n"
+                                    + server.validUserId()),
+                    "s1");
+            byte[] coverById = session.resolveArtworkBytesForTrackId(s1TrackId);
+            check(
+                    coverById != null && Arrays.equals(coverById, server.coverBytes),
+                    "resolveArtworkBytesForTrackId returns cover for queued Emby song");
+
+            // Admin library refresh must be rejected when enableAdminActions is false (default)
+            CountDownLatch denied = new CountDownLatch(1);
+            session.refreshEmbyLibrary(
+                    msg -> {
+                        throw new AssertionError("Should reject admin refresh when toggle is OFF");
+                    },
+                    err -> denied.countDown());
+            check(denied.await(5, TimeUnit.SECONDS), "Admin refresh blocked when toggle is OFF");
+            check(server.libraryRefreshCalls.get() == 0, "No server refresh call when toggle is OFF");
+
+            // Admin library refresh succeeds when explicitly enabled by admin user
+            session.syncStore().snapshot().enableAdminActions = true;
+            CountDownLatch refreshed = new CountDownLatch(1);
+            session.refreshEmbyLibrary(
+                    msg -> refreshed.countDown(),
+                    err -> {
+                        throw new AssertionError("Admin refresh failed: " + err);
+                    });
+            check(refreshed.await(5, TimeUnit.SECONDS), "Admin refresh succeeded when enabled");
+            check(server.libraryRefreshCalls.get() == 1, "Server refresh call recorded");
         } finally {
             try (var files = Files.walk(tempDir)) {
                 files.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());

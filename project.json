@@ -1,6 +1,6 @@
 {
   "pluginId": "io.github.ryanrrt.spw.emby",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "name": "SPW Emby",
   "provider": "Ryan Ren",
   "openSourceUrl": "https://github.com/Ryanrrt/spw-emby-plugin",
