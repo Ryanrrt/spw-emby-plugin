@@ -1,10 +1,11 @@
 package io.github.ryanrrt.spw.emby.host;
 
 import io.github.ryanrrt.spw.emby.net.EmbyClient;
-import java.io.File;
-import java.lang.ref.WeakReference;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.lang.reflect.*;
-import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
 import java.util.*;
 import java.util.function.Function;
 
@@ -12,19 +13,19 @@ import java.util.function.Function;
  * 为第三方 SPW 插件（SPW-island 灵动岛、spw-folia 及所有调用 {@code WorkshopApi.library.getCoverById} 的插件）
  * 提供原生 Emby 封面支持：
  * - 不包装 {@code WorkshopApi.instance}，不修改调用栈归属，100% 保留 SPW 原生 {@code library-read} 权限校验；
- * - 仅在 SPW 校验完真实调用方权限并进入 {@code getCoverById} 协程后，对 Emby 曲目预置合法 Windows 虚拟路径
- *   对应的 {@code TagParser.jAudioSnapshots} 缓存槽，由 {@code TagParser.readImageToByteArray} 原生返回封面字节；
+ * - 仅在 SPW 校验完真实调用方权限并进入 {@code getCoverById} 协程后，将 Emby 封面字节封装为极简标准
+ *   ID3v2.3 APIC MP3 容器文件，由 SPW 原生 {@code TagParser.readImageToByteArray}（支持 Nebula / JAudioTagger）
+ *   直接解出原样封面字节，完全不依赖任何 TagParser 私有字段；
  * - 本地曲目与 {@code getTrackById / getAllTracks / getTracks} 完全直通零干扰。
  */
 public final class TagParserCoverBridge implements AutoCloseable {
-    private static final int STRONG_CACHE_MAX = 32;
+    private static final int BRIDGE_FILE_MAX = 32;
 
     private static final class Bindings {
         final Class<?> tagParserType, vriType, trackType, replayGainType, function2Type;
-        final Object tagParserInstance, snapshotLock, snapshotsDeque;
-        final Method readImageToByteArray, vriToPath, normalizeFilePath;
-        final Method dequeAddFirst, snapshotGetKey;
-        final Constructor<?> fileKeyCtor, snapshotCtor, parsedTagCtor, trackCtor, replayGainCtor;
+        final Object tagParserInstance;
+        final Method readImageToByteArray;
+        final Constructor<?> trackCtor, replayGainCtor;
         final List<String> trackParamNames;
 
         Bindings(ClassLoader loader) throws Exception {
@@ -42,35 +43,6 @@ public final class TagParserCoverBridge implements AutoCloseable {
             Field instanceField = tagParserType.getField("INSTANCE");
             instanceField.setAccessible(true);
             tagParserInstance = instanceField.get(null);
-
-            Field lockField = tagParserType.getDeclaredField("jAudioSnapshotLock");
-            lockField.setAccessible(true);
-            snapshotLock = lockField.get(null);
-
-            Field dequeField = tagParserType.getDeclaredField("jAudioSnapshots");
-            dequeField.setAccessible(true);
-            snapshotsDeque = dequeField.get(null);
-
-            dequeAddFirst = snapshotsDeque.getClass().getMethod("addFirst", Object.class);
-            dequeAddFirst.setAccessible(true);
-
-            Class<?> fileKeyType =
-                    Class.forName("com.xuncorp.voxzen.tag.TagParser$JAudioTagFileKey", false, loader);
-            fileKeyCtor = fileKeyType.getConstructor(String.class, long.class, long.class);
-            fileKeyCtor.setAccessible(true);
-
-            Class<?> snapshotType =
-                    Class.forName(
-                            "com.xuncorp.voxzen.tag.TagParser$JAudioTagSnapshot", false, loader);
-            snapshotCtor = snapshotType.getConstructor(fileKeyType, WeakReference.class);
-            snapshotCtor.setAccessible(true);
-            snapshotGetKey = snapshotType.getMethod("getKey");
-            snapshotGetKey.setAccessible(true);
-
-            Class<?> parsedTagType =
-                    Class.forName("com.xuncorp.voxzen.tag.TagParser$ParsedJAudioTag", false, loader);
-            parsedTagCtor = parsedTagType.getConstructor(Object.class, String.class);
-            parsedTagCtor.setAccessible(true);
 
             replayGainCtor = replayGainType.getConstructor();
             replayGainCtor.setAccessible(true);
@@ -90,60 +62,6 @@ public final class TagParserCoverBridge implements AutoCloseable {
             trackCtor.setAccessible(true);
             trackParamNames =
                     r.constructorParameterNames(trackType, trackCtor.getParameterCount());
-
-            // 从 TagParser 自身字节码动态解析 Vri -> String 与 File -> String 归一方法（零硬编码混淆名）
-            ClassFile tpCf = r.classFile(tagParserType);
-            Method readEmbedded =
-                    HostReflection.uniqueMethod(
-                            tagParserType,
-                            m ->
-                                    m.getName().startsWith("readEmbeddedArtwork")
-                                            && m.getParameterCount() == 3
-                                            && m.getParameterTypes()[0] == vriType,
-                            "TagParser.readEmbeddedArtwork");
-            ClassFile.MemberRef vriToPathRef =
-                    tpCf.method(readEmbedded).instructions().stream()
-                            .filter(i -> i.opcode() == 184 && i.member() != null)
-                            .map(ClassFile.Instruction::member)
-                            .filter(
-                                    ref ->
-                                            ref.descriptor()
-                                                    .equals(
-                                                            "(Lcom/xuncorp/spc/v/Vri;)Ljava/lang/String;"))
-                            .findFirst()
-                            .orElseThrow(
-                                    () ->
-                                            new ReflectiveOperationException(
-                                                    "Cannot locate Vri -> String path converter"));
-            vriToPath = r.referencedMethod(vriToPathRef);
-
-            Method readSnapshot =
-                    HostReflection.uniqueMethod(
-                            tagParserType,
-                            m ->
-                                    m.getName().equals("readJAudioTagSnapshot")
-                                            && m.getParameterCount() == 1
-                                            && m.getParameterTypes()[0] == File.class,
-                            "TagParser.readJAudioTagSnapshot");
-            ClassFile.MemberRef normRef =
-                    tpCf.method(readSnapshot).instructions().stream()
-                            .filter(i -> i.opcode() == 184 && i.member() != null)
-                            .map(ClassFile.Instruction::member)
-                            .filter(
-                                    ref ->
-                                            ref.descriptor()
-                                                    .equals("(Ljava/io/File;)Ljava/lang/String;"))
-                            .findFirst()
-                            .orElseThrow(
-                                    () ->
-                                            new ReflectiveOperationException(
-                                                    "Cannot locate File -> String key normalizer"));
-            normalizeFilePath = r.referencedMethod(normRef);
-        }
-
-        Object buildFileKey(File file) throws Exception {
-            String normalized = (String) normalizeFilePath.invoke(null, file);
-            return fileKeyCtor.newInstance(normalized, file.length(), file.lastModified());
         }
 
         Object buildSyntheticTrack(String id, String validLocalPath) throws Exception {
@@ -173,6 +91,24 @@ public final class TagParserCoverBridge implements AutoCloseable {
                 }
             }
             return trackCtor.newInstance(args);
+        }
+
+        Object vriFromPath(String localPath) throws Exception {
+            for (Field f : vriType.getDeclaredFields()) {
+                if (!Modifier.isStatic(f.getModifiers())) continue;
+                Class<?> companionType = f.getType();
+                for (Method m : companionType.getDeclaredMethods()) {
+                    if (Modifier.isStatic(m.getModifiers())
+                            && m.getParameterCount() == 1
+                            && m.getParameterTypes()[0] == String.class
+                            && m.getReturnType() == vriType) {
+                        m.setAccessible(true);
+                        Object candidate = m.invoke(null, localPath);
+                        if (candidate != null) return candidate;
+                    }
+                }
+            }
+            throw new ReflectiveOperationException("Vri factory missing");
         }
     }
 
@@ -215,14 +151,8 @@ public final class TagParserCoverBridge implements AutoCloseable {
     private final ClassLoader loader;
     private final Path bridgeDir;
     private volatile Function<String, byte[]> coverByTrackId;
-    private final Map<Object, Object> strongCache =
-            Collections.synchronizedMap(
-                    new LinkedHashMap<>(32, 0.75f, true) {
-                        @Override
-                        protected boolean removeEldestEntry(Map.Entry<Object, Object> eldest) {
-                            return size() > STRONG_CACHE_MAX;
-                        }
-                    });
+    private final Object fileLock = new Object();
+    private final LinkedHashMap<String, Path> activeFiles = new LinkedHashMap<>(32, 0.75f, true);
     private Bindings bindings;
     private Object libraryInstance;
     private Field trackLoaderField;
@@ -236,58 +166,115 @@ public final class TagParserCoverBridge implements AutoCloseable {
         this.coverByTrackId = coverByTrackId;
     }
 
+    /** 构造极简标准 ID3v2.3 APIC MP3 容器（ID3v2 头 + APIC 封面帧 + 1 帧静音 MPEG1 Layer3），供原生 TagParser 无损提取封面字节。 */
+    static byte[] buildId3ApicContainer(byte[] imageBytes) {
+        String mime = detectMimeType(imageBytes);
+        byte[] mimeBytes = mime.getBytes(StandardCharsets.US_ASCII);
+        // APIC 帧负载：[encoding=0][mime\0][picType=3 (Front Cover)][desc\0][imageBytes]
+        int apicPayloadSize = 1 + mimeBytes.length + 1 + 1 + 1 + imageBytes.length;
+        int tagSize = 10 + apicPayloadSize;
+        if (tagSize > 0x0FFFFFFF) {
+            throw new IllegalArgumentException("Cover image exceeds ID3v2 syncsafe size limit");
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream(10 + tagSize + 417);
+        // ID3v2.3.0 header
+        out.write('I');
+        out.write('D');
+        out.write('3');
+        out.write(3);
+        out.write(0);
+        out.write(0);
+        out.write((tagSize >>> 21) & 0x7F);
+        out.write((tagSize >>> 14) & 0x7F);
+        out.write((tagSize >>> 7) & 0x7F);
+        out.write(tagSize & 0x7F);
+        // APIC frame header (ID3v2.3 uses big-endian 32-bit size)
+        out.write('A');
+        out.write('P');
+        out.write('I');
+        out.write('C');
+        out.write((apicPayloadSize >>> 24) & 0xFF);
+        out.write((apicPayloadSize >>> 16) & 0xFF);
+        out.write((apicPayloadSize >>> 8) & 0xFF);
+        out.write(apicPayloadSize & 0xFF);
+        out.write(0);
+        out.write(0);
+        // APIC payload
+        out.write(0); // ISO-8859-1
+        out.write(mimeBytes, 0, mimeBytes.length);
+        out.write(0);
+        out.write(3); // Front cover
+        out.write(0); // Empty description
+        out.write(imageBytes, 0, imageBytes.length);
+        // Minimal valid MPEG1 Layer3 128kbps 44.1kHz silent frame (417 bytes)
+        byte[] silentFrame = new byte[417];
+        silentFrame[0] = (byte) 0xFF;
+        silentFrame[1] = (byte) 0xFB;
+        silentFrame[2] = (byte) 0x90;
+        silentFrame[3] = 0x00;
+        out.write(silentFrame, 0, silentFrame.length);
+        return out.toByteArray();
+    }
+
+    private static String detectMimeType(byte[] data) {
+        if (data.length >= 4
+                && (data[0] & 0xFF) == 0x89
+                && data[1] == 0x50
+                && data[2] == 0x4E
+                && data[3] == 0x47) {
+            return "image/png";
+        }
+        if (data.length >= 12
+                && data[0] == 'R'
+                && data[1] == 'I'
+                && data[2] == 'F'
+                && data[3] == 'F'
+                && data[8] == 'W'
+                && data[9] == 'E'
+                && data[10] == 'B'
+                && data[11] == 'P') {
+            return "image/webp";
+        }
+        if (data.length >= 4
+                && data[0] == 'G'
+                && data[1] == 'I'
+                && data[2] == 'F'
+                && data[3] == '8') {
+            return "image/gif";
+        }
+        return "image/jpeg";
+    }
+
     /**
      * 离线实机 ABI 校验：
-     * 1. 用合法 Windows 虚拟路径（.embycover）预置到真实 SPW 1.20.0 的 TagParser.jAudioSnapshots，
-     *    真实调用 TagParser.INSTANCE.readImageToByteArray(Vri) 并断言原样返回封面字节；
-     * 2. 验证合成 Track 构造与 WorkshopApi$Library 内部 trackLoader/getCoverById 协程结构。
+     * 1. 用标准 ID3v2.3 APIC 极简 MP3 容器真实调用 SPW 原生 TagParser.INSTANCE.readImageToByteArray(Vri)，
+     *    断言原样返回封面字节（同时兼容 SPW 1.21 Nebula 与 SPW 1.20 JAudioTagger）；
+     * 2. 验证合成 Track 构造签名。
      */
     public static void verify(ClassLoader loader) throws Exception {
         Bindings b = new Bindings(loader);
-        Path fakePath =
-                Path.of(System.getProperty("java.io.tmpdir"), "spw-emby-verify.embycover")
-                        .toAbsolutePath()
-                        .normalize();
-        Object syntheticTrack = b.buildSyntheticTrack("spw-emby-verify", fakePath.toString());
-        if (syntheticTrack == null) {
-            throw new IllegalStateException("Synthetic Track construction failed");
-        }
-        // 通过 Vri 伴生工厂构造该 Windows 路径对应的 Vri
-        Class<?> companionFieldType = b.vriType.getDeclaredFields()[0].getType();
-        Object sampleVri = null;
-        for (Method m : companionFieldType.getDeclaredMethods()) {
-            if (Modifier.isStatic(m.getModifiers())
-                    && m.getParameterCount() == 1
-                    && m.getParameterTypes()[0] == String.class
-                    && m.getReturnType() == b.vriType) {
-                m.setAccessible(true);
-                Object candidate = m.invoke(null, fakePath.toString());
-                if (candidate != null) {
-                    String resolved = (String) b.vriToPath.invoke(null, candidate);
-                    if (resolved != null && resolved.contains("spw-emby-verify.embycover")) {
-                        sampleVri = candidate;
-                        break;
-                    }
-                }
-            }
-        }
-        if (sampleVri == null) throw new ReflectiveOperationException("Vri factory missing");
-
-        byte[] expected = new byte[] {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
-        Object key = b.buildFileKey(fakePath.toFile());
-        Object parsed = b.parsedTagCtor.newInstance(expected, null);
-        Object snapshot = b.snapshotCtor.newInstance(key, new WeakReference<>(parsed));
+        byte[] expected =
+                new byte[] {
+                    (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D
+                };
+        Path tempFile = Files.createTempFile("spw-emby-cover-verify-", ".mp3").toAbsolutePath().normalize();
         try {
-            synchronized (b.snapshotLock) {
-                b.dequeAddFirst.invoke(b.snapshotsDeque, snapshot);
+            Files.write(tempFile, buildId3ApicContainer(expected));
+            Object syntheticTrack = b.buildSyntheticTrack("spw-emby-verify", tempFile.toString());
+            if (syntheticTrack == null) {
+                throw new IllegalStateException("Synthetic Track construction failed");
             }
+            Object sampleVri = b.vriFromPath(tempFile.toString());
             byte[] actual = (byte[]) b.readImageToByteArray.invoke(b.tagParserInstance, sampleVri);
             if (!Arrays.equals(expected, actual)) {
                 throw new IllegalStateException(
-                        "TagParser.readImageToByteArray did not return seeded Emby cover bytes");
+                        "TagParser.readImageToByteArray did not return embedded Emby cover bytes");
             }
         } finally {
-            removeKeyLocked(b, key);
+            try {
+                Files.deleteIfExists(tempFile);
+            } catch (IOException ignored) {
+            }
         }
     }
 
@@ -303,6 +290,8 @@ public final class TagParserCoverBridge implements AutoCloseable {
         Object origLoader = hook.trackLoaderField.get(lib);
         Method fn2Invoke = b.function2Type.getMethod("invoke", Object.class, Object.class);
         fn2Invoke.setAccessible(true);
+
+        cleanupBridgeDirectory();
 
         Object wrappedLoader =
                 Proxy.newProxyInstance(
@@ -334,7 +323,7 @@ public final class TagParserCoverBridge implements AutoCloseable {
         this.originalTrackLoader = origLoader;
         this.installedTrackLoader = wrappedLoader;
         System.out.println(
-                "[SPW Emby] Native WorkshopApi.library cover snapshot bridge installed");
+                "[SPW Emby] Native WorkshopApi.library cover bridge installed (ID3v2 APIC)");
     }
 
     private Object tryBuildCoverTrack(Bindings b, String trackId) {
@@ -343,41 +332,70 @@ public final class TagParserCoverBridge implements AutoCloseable {
             if (current == null || trackId == null || trackId.isBlank()) return null;
             byte[] coverBytes = current.apply(trackId);
             if (coverBytes == null || coverBytes.length == 0) return null;
-            File virtualFile = bridgeDir.resolve(EmbyClient.hash(trackId) + ".embycover").toFile();
-            Object key = b.buildFileKey(virtualFile);
-            Object parsed = b.parsedTagCtor.newInstance(coverBytes, null);
-            strongCache.put(key, parsed);
-            Object snapshot = b.snapshotCtor.newInstance(key, new WeakReference<>(parsed));
-            synchronized (b.snapshotLock) {
-                removeKeyUnlocked(b, key);
-                b.dequeAddFirst.invoke(b.snapshotsDeque, snapshot);
-            }
-            return b.buildSyntheticTrack(trackId, virtualFile.getPath());
+            Path containerFile = ensureCoverContainerFile(trackId, coverBytes);
+            return b.buildSyntheticTrack(trackId, containerFile.toString());
         } catch (Throwable e) {
             System.err.println(
-                    "[SPW Emby] Library cover snapshot bridge failed: "
-                            + e.getClass().getSimpleName());
+                    "[SPW Emby] Library cover bridge failed: " + e.getClass().getSimpleName());
             return null;
         }
     }
 
-    private static void removeKeyLocked(Bindings b, Object key) {
-        try {
-            synchronized (b.snapshotLock) {
-                removeKeyUnlocked(b, key);
+    private Path ensureCoverContainerFile(String trackId, byte[] coverBytes) throws IOException {
+        String key =
+                EmbyClient.hash(trackId)
+                        + "-"
+                        + Integer.toHexString(Arrays.hashCode(coverBytes))
+                        + "-"
+                        + coverBytes.length;
+        synchronized (fileLock) {
+            Path existing = activeFiles.get(key);
+            if (existing != null && Files.isRegularFile(existing)) {
+                return existing;
             }
-        } catch (Throwable ignored) {
+            Files.createDirectories(bridgeDir);
+            Path target = bridgeDir.resolve(key + ".mp3");
+            if (!Files.isRegularFile(target)) {
+                Path tmp = bridgeDir.resolve(key + ".tmp");
+                Files.write(tmp, buildId3ApicContainer(coverBytes));
+                try {
+                    Files.move(
+                            tmp,
+                            target,
+                            StandardCopyOption.REPLACE_EXISTING,
+                            StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException ignored) {
+                    Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+            }
+            activeFiles.put(key, target);
+            while (activeFiles.size() > BRIDGE_FILE_MAX) {
+                Iterator<Map.Entry<String, Path>> it = activeFiles.entrySet().iterator();
+                if (!it.hasNext()) break;
+                Path evicted = it.next().getValue();
+                it.remove();
+                try {
+                    Files.deleteIfExists(evicted);
+                } catch (IOException ignored) {
+                }
+            }
+            return target;
         }
     }
 
-    private static void removeKeyUnlocked(Bindings b, Object key) throws Exception {
-        if (b.snapshotsDeque instanceof Iterable<?> iterable) {
-            Iterator<?> it = iterable.iterator();
-            while (it.hasNext()) {
-                Object entry = it.next();
-                if (entry != null && Objects.equals(b.snapshotGetKey.invoke(entry), key)) {
-                    it.remove();
-                }
+    private void cleanupBridgeDirectory() {
+        synchronized (fileLock) {
+            activeFiles.clear();
+            if (!Files.isDirectory(bridgeDir)) return;
+            try (var stream = Files.list(bridgeDir)) {
+                stream.forEach(
+                        p -> {
+                            try {
+                                Files.deleteIfExists(p);
+                            } catch (IOException ignored) {
+                            }
+                        });
+            } catch (IOException ignored) {
             }
         }
     }
@@ -400,13 +418,7 @@ public final class TagParserCoverBridge implements AutoCloseable {
                 libraryInstance = null;
             }
         }
-        Bindings b = bindings;
-        if (b != null) {
-            for (Object key : new ArrayList<>(strongCache.keySet())) {
-                removeKeyLocked(b, key);
-            }
-            bindings = null;
-        }
-        strongCache.clear();
+        bindings = null;
+        cleanupBridgeDirectory();
     }
 }

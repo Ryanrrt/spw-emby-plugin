@@ -103,7 +103,7 @@ public final class EmbyPlugin extends SpwPlugin {
                                             .getConfig()
                                             .getConfigPath()
                                             .getParent()));
-            System.out.println("[SPW Emby] Plugin started (v0.4.1 native library sync)");
+            System.out.println("[SPW Emby] Plugin started (v0.4.2 native library sync)");
         } catch (Exception | LinkageError e) {
             if (tagCoverBridge != null) {
                 tagCoverBridge.close();

@@ -2,6 +2,8 @@ package io.github.ryanrrt.spw.emby.sync;
 
 import io.github.ryanrrt.spw.emby.MockEmbyServer;
 import io.github.ryanrrt.spw.emby.MockEmbyServer.MockSong;
+import io.github.ryanrrt.spw.emby.i18n.AppLang;
+import io.github.ryanrrt.spw.emby.i18n.HostLocale;
 import io.github.ryanrrt.spw.emby.i18n.I18n;
 import io.github.ryanrrt.spw.emby.model.EmbyUri;
 import io.github.ryanrrt.spw.emby.net.EmbyClient;
@@ -21,6 +23,7 @@ public final class SyncTest {
         final Map<String, PlaylistRecord> playlists = new LinkedHashMap<>();
         private final AtomicInteger plSeq = new AtomicInteger(1);
         final AtomicInteger rebuildCalls = new AtomicInteger(0);
+        final AtomicInteger playlistMetadataUpdates = new AtomicInteger(0);
 
         @Override
         public void rebuildDerivedLibraries() {
@@ -128,6 +131,17 @@ public final class SyncTest {
             String id = "spw-pl-" + plSeq.getAndIncrement();
             playlists.put(id, new PlaylistRecord(id, title, description, new ArrayList<>(trackIds)));
             return id;
+        }
+
+        @Override
+        public synchronized void updatePlaylistMetadata(
+                String playlistId, String title, String description) {
+            PlaylistRecord old = playlists.get(playlistId);
+            if (old == null) return;
+            playlistMetadataUpdates.incrementAndGet();
+            playlists.put(
+                    playlistId,
+                    new PlaylistRecord(old.id(), title, description, new ArrayList<>(old.trackIds())));
         }
 
         @Override
@@ -452,7 +466,87 @@ public final class SyncTest {
             // 修改只读的「Emby 最近新增」歌单，双向同步应忽略（不向 Emby 发请求、不报错）
             lib.removeTracksFromPlaylist(recentPl.id(), List.of(recentPl.trackIds().getFirst()));
             check(watcher.pollOnce(client, msg -> {}) == 0, "Read-only Recent playlist ignored by bidirectional watcher");
+
+            // 5b. 虚拟歌单随 SPW 语言切换原地更新标题与简介（保留歌单 ID 与曲目）
+            store.snapshot().syncFavoritesAsPlaylist = true;
+            store.snapshot().syncRecentAsPlaylist = true;
+            try {
+                HostLocale.setOverrideForTest(AppLang.ZH_CN);
+                engine.sync(client, msg -> {});
+                String favSpwId =
+                        store.snapshot()
+                                .playlistsByEmbyId
+                                .get(SyncStateStore.FAVORITES_PLAYLIST_ID)
+                                .spwPlaylistId();
+                String recentSpwId =
+                        store.snapshot()
+                                .playlistsByEmbyId
+                                .get(SyncStateStore.RECENT_PLAYLIST_ID)
+                                .spwPlaylistId();
+                check(
+                        lib.playlists.get(favSpwId).title().equals(I18n.of(AppLang.ZH_CN).favoritesPlaylistTitle)
+                                && lib.playlists.get(favSpwId).description().equals(I18n.of(AppLang.ZH_CN).favoritesPlaylistDesc),
+                        "Favorites playlist localized to ZH_CN");
+                check(
+                        lib.playlists.get(recentSpwId).title().equals(I18n.of(AppLang.ZH_CN).recentPlaylistTitle)
+                                && lib.playlists.get(recentSpwId).description().equals(I18n.of(AppLang.ZH_CN).recentPlaylistDesc),
+                        "Recent playlist localized to ZH_CN");
+
+                int updatesBeforeSameLang = lib.playlistMetadataUpdates.get();
+                engine.sync(client, msg -> {});
+                check(
+                        lib.playlistMetadataUpdates.get() == updatesBeforeSameLang,
+                        "No redundant playlist metadata updates when language unchanged");
+
+                // 切换为 English 后同步：原地更新标题与简介，不重建歌单 ID
+                HostLocale.setOverrideForTest(AppLang.EN);
+                engine.sync(client, msg -> {});
+                check(
+                        store.snapshot()
+                                .playlistsByEmbyId
+                                .get(SyncStateStore.FAVORITES_PLAYLIST_ID)
+                                .spwPlaylistId()
+                                .equals(favSpwId),
+                        "Favorites playlist ID preserved across language switch");
+                check(
+                        store.snapshot()
+                                .playlistsByEmbyId
+                                .get(SyncStateStore.RECENT_PLAYLIST_ID)
+                                .spwPlaylistId()
+                                .equals(recentSpwId),
+                        "Recent playlist ID preserved across language switch");
+                check(
+                        lib.playlistMetadataUpdates.get() == updatesBeforeSameLang + 2,
+                        "Both virtual playlists updated in-place on EN switch");
+                check(
+                        lib.playlists.get(favSpwId).title().equals(I18n.of(AppLang.EN).favoritesPlaylistTitle)
+                                && lib.playlists.get(favSpwId).description().equals(I18n.of(AppLang.EN).favoritesPlaylistDesc),
+                        "Favorites playlist title & desc updated to EN");
+                check(
+                        lib.playlists.get(recentSpwId).title().equals(I18n.of(AppLang.EN).recentPlaylistTitle)
+                                && lib.playlists.get(recentSpwId).description().equals(I18n.of(AppLang.EN).recentPlaylistDesc),
+                        "Recent playlist title & desc updated to EN");
+
+                // 再切换为繁體中文后同步
+                HostLocale.setOverrideForTest(AppLang.ZH_TW);
+                engine.sync(client, msg -> {});
+                check(
+                        lib.playlistMetadataUpdates.get() == updatesBeforeSameLang + 4,
+                        "Both virtual playlists updated in-place on ZH_TW switch");
+                check(
+                        lib.playlists.get(favSpwId).title().equals(I18n.of(AppLang.ZH_TW).favoritesPlaylistTitle)
+                                && lib.playlists.get(favSpwId).description().equals(I18n.of(AppLang.ZH_TW).favoritesPlaylistDesc),
+                        "Favorites playlist title & desc updated to ZH_TW");
+                check(
+                        lib.playlists.get(recentSpwId).title().equals(I18n.of(AppLang.ZH_TW).recentPlaylistTitle)
+                                && lib.playlists.get(recentSpwId).description().equals(I18n.of(AppLang.ZH_TW).recentPlaylistDesc),
+                        "Recent playlist title & desc updated to ZH_TW");
+            } finally {
+                HostLocale.clearForTest();
+            }
+
             // 关闭「Emby 最近新增」后下次同步自动清理
+            store.snapshot().syncFavoritesAsPlaylist = false;
             store.snapshot().syncRecentAsPlaylist = false;
             engine.sync(client, msg -> {});
             check(

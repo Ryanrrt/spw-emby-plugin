@@ -29,7 +29,7 @@
 
 ## 相容環境
 
-- **Salt Player for Windows**：`1.20.0`（已於 SPW 1.20.0 實測驗證）
+- **Salt Player for Windows**：`1.20.0`／`1.21.0`（已於 SPW 1.20.0 與 1.21.0 實測驗證）
 - **Emby Server**：`4.8`／`4.9`／`4.10+`（支援 HTTPS、反向代理子路徑如 `/emby`，以及手動勾選後的區域網路 HTTP）
 
 ## 安裝與使用

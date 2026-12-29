@@ -203,13 +203,28 @@ public final class HostBindings {
         for (String name : List.of("prepare", "play", "stop")) controller.getMethod(name);
         controller.getMethod("removeMediaItems", Array.newInstance(item, 0).getClass());
         for (String name :
-                List.of(
-                        "imageBitmapOwner",
-                        "imageBitmapOwnerLock",
-                        "lyricsEmitter",
-                        "onLoadedJob",
-                        "onCurrentMediaItemDataRefreshedJob")) service.getDeclaredField(name);
+                List.of("imageBitmapOwner", "onLoadedJob", "onCurrentMediaItemDataRefreshedJob"))
+            service.getDeclaredField(name);
+        if (!hasDeclaredField(service, "imageBitmapOwnerLock")
+                && !hasDeclaredField(service, "imageDecodeMutex")) {
+            throw new ReflectiveOperationException(
+                    "Expected PlaybackService.imageBitmapOwnerLock or imageDecodeMutex");
+        }
+        if (!hasDeclaredField(service, "lyricsEmitter")
+                && !hasDeclaredField(service, "lyricsClock")) {
+            throw new ReflectiveOperationException(
+                    "Expected PlaybackService.lyricsEmitter or lyricsClock");
+        }
         NativePresentation.verify(reflection, service);
+    }
+
+    private static boolean hasDeclaredField(Class<?> type, String name) {
+        try {
+            type.getDeclaredField(name);
+            return true;
+        } catch (NoSuchFieldException ignored) {
+            return false;
+        }
     }
 
     private Method tryPlaybackCallback(Class<?> returns) throws Exception {
@@ -225,7 +240,8 @@ public final class HostBindings {
                 HostReflection.uniqueMethod(
                         service,
                         m ->
-                                m.getName().startsWith("lyricsEmitter$lambda$")
+                                (m.getName().startsWith("lyricsEmitter$lambda$")
+                                                || m.getName().startsWith("lyricsClock$lambda$"))
                                         && Modifier.isStatic(m.getModifiers())
                                         && m.getReturnType() == returns
                                         && Arrays.equals(

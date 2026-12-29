@@ -63,6 +63,10 @@ public interface NativeLibraryPort {
 
     String createPlaylist(String title, String description, List<String> trackIds) throws Exception;
 
+    /** 原地更新歌单标题与简介（保留歌单 ID、排序与曲目关联）。 */
+    default void updatePlaylistMetadata(String playlistId, String title, String description)
+            throws Exception {}
+
     void addTracksToPlaylist(String playlistId, List<String> trackIds) throws Exception;
 
     void removeTracksFromPlaylist(String playlistId, List<String> trackIds) throws Exception;

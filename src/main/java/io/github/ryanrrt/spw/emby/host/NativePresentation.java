@@ -14,18 +14,19 @@ final class NativePresentation {
 
     private final ClassLoader loader;
     private final Object service, monitor, cache, lock;
-    private final Field imageOwner;
+    private final Field imageOwner, imageSourceId;
     private final Class<?> ownerType, monitorType;
     private final Method sourceChanged, updateImage, updateJmtc;
-    private final Object emptyCoroutineContext;
-    private final Class<?> continuationType;
+    private final Object emptyCoroutineContext, kotlinUnit;
+    private final Class<?> continuationType, function0Type;
     private Object ours, ourDocument;
     private final LyricsBindings lyrics;
-    private final Field emitterField;
+    private final Field emitterField, clockField;
 
     private static final class LyricsBindings {
         final Class<?> document;
         final Method empty, parse, stop, set, refresh, update;
+        final Method clockLoad, clockStop;
 
         LyricsBindings(HostReflection reflection, Class<?> service) throws Exception {
             document = reflection.type("com.xuncorp.spc.lyrics.LyricsDocument");
@@ -48,6 +49,25 @@ final class NativePresentation {
                                                     new Class<?>[] {String.class})
                                             && m.getReturnType() == document,
                             "lyrics parser");
+            Class<?> monitor = reflection.type("com.xuncorp.voxzen.service.PlaybackMonitor");
+            update = monitor.getMethod("updateLyricsDocument$Voxzen_composeApp", document);
+
+            Field clockField = tryDeclaredField(service, "lyricsClock");
+            if (clockField != null) {
+                // SPW 1.21.0+: PlaybackService.lyricsClock 统一接管歌词发射器生命周期
+                Class<?> clockType = clockField.getType();
+                Class<?> fn0 = reflection.type("kotlin.jvm.functions.Function0");
+                clockLoad = clockType.getMethod("load", document, fn0);
+                clockStop = clockType.getMethod("stop");
+                clockLoad.setAccessible(true);
+                clockStop.setAccessible(true);
+                set = null;
+                stop = null;
+                refresh = null;
+                return;
+            }
+
+            // SPW 1.19.x / 1.20.x: PlaybackService 直接持有 lyricsEmitter
             Class<?> emitter = service.getDeclaredField("lyricsEmitter").getType();
             set =
                     HostReflection.uniqueMethod(
@@ -103,15 +123,31 @@ final class NativePresentation {
             refresh = HostBindings.only(refreshes, "lyrics emitter refresh");
             stop.setAccessible(true);
             refresh.setAccessible(true);
-            Class<?> monitor = reflection.type("com.xuncorp.voxzen.service.PlaybackMonitor");
-            update = monitor.getMethod("updateLyricsDocument$Voxzen_composeApp", document);
+            clockLoad = null;
+            clockStop = null;
+        }
+    }
+
+    private static Field tryDeclaredField(Class<?> type, String name) {
+        try {
+            Field f = type.getDeclaredField(name);
+            f.setAccessible(true);
+            return f;
+        } catch (NoSuchFieldException ignored) {
+            return null;
         }
     }
 
     static Method resolveUpdateImage(Class<?> monitorKt, Class<?> monitor, Class<?> owner)
             throws ReflectiveOperationException {
         try {
-            // SPW 1.20.0+: updateImageBitmap(PlaybackMonitor, RefCountedImageBitmap, String mediaItemId)
+            // SPW 1.21.0+: updateImageBitmap(PlaybackMonitor, RefCountedImageBitmap, String, boolean)
+            return monitorKt.getMethod(
+                    "updateImageBitmap", monitor, owner, String.class, boolean.class);
+        } catch (NoSuchMethodException ignored) {
+        }
+        try {
+            // SPW 1.20.0: updateImageBitmap(PlaybackMonitor, RefCountedImageBitmap, String)
             return monitorKt.getMethod("updateImageBitmap", monitor, owner, String.class);
         } catch (NoSuchMethodException ignored) {
             // SPW 1.19.x: updateImageBitmap(PlaybackMonitor, RefCountedImageBitmap)
@@ -173,7 +209,8 @@ final class NativePresentation {
         lyrics =
                 new LyricsBindings(
                         new HostReflection(loader, service.getClass()), service.getClass());
-        emitterField = field("lyricsEmitter");
+        clockField = tryDeclaredField(service.getClass(), "lyricsClock");
+        emitterField = clockField == null ? field("lyricsEmitter") : null;
         ownerType = type("com.xuncorp.voxzen.image.RefCountedImageBitmap");
         monitorType = type("com.xuncorp.voxzen.service.PlaybackMonitor");
         monitor = monitorType.getField("INSTANCE").get(null);
@@ -188,10 +225,14 @@ final class NativePresentation {
                         monitorType,
                         ownerType);
         imageOwner = field("imageBitmapOwner");
-        lock = field("imageBitmapOwnerLock").get(service);
+        imageSourceId = tryDeclaredField(service.getClass(), "imageBitmapSourceId");
+        Field lockField = tryDeclaredField(service.getClass(), "imageBitmapOwnerLock");
+        lock = lockField != null ? lockField.get(service) : new Object();
         continuationType = type("kotlin.coroutines.Continuation");
+        function0Type = type("kotlin.jvm.functions.Function0");
         emptyCoroutineContext =
                 type("kotlin.coroutines.EmptyCoroutineContext").getField("INSTANCE").get(null);
+        kotlinUnit = type("kotlin.Unit").getField("INSTANCE").get(null);
         updateJmtc =
                 resolveUpdateJmtc(
                         service.getClass(),
@@ -248,7 +289,10 @@ final class NativePresentation {
     }
 
     private void invokeUpdateImage(Object owner, String mediaItemId) throws Exception {
-        if (updateImage.getParameterCount() == 3) {
+        int count = updateImage.getParameterCount();
+        if (count == 4) {
+            updateImage.invoke(null, monitor, owner, mediaItemId, Boolean.FALSE);
+        } else if (count == 3) {
             updateImage.invoke(null, monitor, owner, mediaItemId);
         } else {
             updateImage.invoke(null, monitor, owner);
@@ -262,6 +306,7 @@ final class NativePresentation {
                 if (!current.check()) return false;
                 Object previous = imageOwner.get(service);
                 imageOwner.set(service, prepared.owner);
+                if (imageSourceId != null) imageSourceId.set(service, mediaItemId);
                 ours = prepared.owner;
                 prepared.owner = null;
                 sourceChanged.invoke(cache, ours);
@@ -327,6 +372,26 @@ final class NativePresentation {
     }
 
     private void applyLyrics(Object parsed) throws Exception {
+        if (clockField != null && lyrics.clockLoad != null) {
+            Object clock = clockField.get(service);
+            Object onApply =
+                    Proxy.newProxyInstance(
+                            function0Type.getClassLoader(),
+                            new Class<?>[] {function0Type},
+                            (p, m, args) -> {
+                                if (m.getDeclaringClass() == Object.class) {
+                                    return switch (m.getName()) {
+                                        case "equals" -> p == args[0];
+                                        case "hashCode" -> System.identityHashCode(p);
+                                        default -> "spw-emby-lyrics-apply";
+                                    };
+                                }
+                                lyrics.update.invoke(monitor, parsed);
+                                return kotlinUnit;
+                            });
+            lyrics.clockLoad.invoke(clock, parsed, onApply);
+            return;
+        }
         Object emitter = emitterField.get(service);
         lyrics.stop.invoke(emitter);
         lyrics.update.invoke(monitor, parsed);
@@ -338,6 +403,7 @@ final class NativePresentation {
         synchronized (lock) {
             if (ours != null && imageOwner.get(service) == ours) {
                 imageOwner.set(service, null);
+                if (imageSourceId != null) imageSourceId.set(service, null);
                 sourceChanged.invoke(cache, new Object[] {null});
                 invokeUpdateImage(null, null);
                 ((AutoCloseable) ours).close();

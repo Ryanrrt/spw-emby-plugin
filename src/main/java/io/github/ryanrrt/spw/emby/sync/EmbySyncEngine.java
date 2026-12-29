@@ -356,7 +356,8 @@ public final class EmbySyncEngine {
                         dedupFavs,
                         Map.of(),
                         spwById,
-                        st);
+                        st,
+                        true);
                 count++;
             }
         }
@@ -375,7 +376,8 @@ public final class EmbySyncEngine {
                         dedupRecent,
                         Map.of(),
                         spwById,
-                        st);
+                        st,
+                        true);
                 count++;
             }
         }
@@ -396,7 +398,14 @@ public final class EmbySyncEngine {
             }
             List<String> targetTrackIds = new ArrayList<>(seenTrackIds);
             syncSinglePlaylist(
-                    pl.id(), pl.name(), pl.overview(), targetTrackIds, entriesBySongId, spwById, st);
+                    pl.id(),
+                    pl.name(),
+                    pl.overview(),
+                    targetTrackIds,
+                    entriesBySongId,
+                    spwById,
+                    st,
+                    false);
             count++;
         }
 
@@ -419,21 +428,29 @@ public final class EmbySyncEngine {
             List<String> targetTrackIds,
             Map<String, String> entriesBySongId,
             Map<String, PlaylistRecord> spwById,
-            State st)
+            State st,
+            boolean updateMetadataIfChanged)
             throws Exception {
+        String safeTitle = name == null ? "" : name;
+        String safeDesc = description == null ? "" : description;
         SyncedPlaylist mapped = st.playlistsByEmbyId.get(embyPlaylistId);
         PlaylistRecord existing = mapped == null ? null : spwById.get(mapped.spwPlaylistId());
         if (existing == null) {
             if (mapped != null) st.removePlaylistBySpwId(mapped.spwPlaylistId());
-            String createdId = library.createPlaylist(name, description, targetTrackIds);
+            String createdId = library.createPlaylist(safeTitle, safeDesc, targetTrackIds);
             st.putPlaylist(
                     new SyncedPlaylist(
                             createdId,
                             embyPlaylistId,
-                            name,
+                            safeTitle,
                             List.copyOf(targetTrackIds),
                             entriesBySongId));
         } else {
+            if (updateMetadataIfChanged
+                    && (!Objects.equals(existing.title(), safeTitle)
+                            || !Objects.equals(existing.description(), safeDesc))) {
+                library.updatePlaylistMetadata(existing.id(), safeTitle, safeDesc);
+            }
             Set<String> currentSet = new LinkedHashSet<>(existing.trackIds());
             Set<String> targetSet = new LinkedHashSet<>(targetTrackIds);
             List<String> toAdd =
@@ -448,7 +465,7 @@ public final class EmbySyncEngine {
                     new SyncedPlaylist(
                             existing.id(),
                             embyPlaylistId,
-                            name,
+                            safeTitle,
                             List.copyOf(targetTrackIds),
                             entriesBySongId));
         }

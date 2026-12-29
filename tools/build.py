@@ -223,16 +223,21 @@ def main():
             ]
         )
         if not args.test_only:
-            run(
-                [
-                    pathlib.Path(args.jdk) / "bin/java.exe",
-                    "-ea",
-                    "-cp",
-                    classes,
-                    "io.github.ryanrrt.spw.emby.host.HostBindingsTest",
-                    host,
-                ]
-            )
+            host_bindings_cmd = [
+                pathlib.Path(args.jdk) / "bin/java.exe",
+                "--enable-native-access=ALL-UNNAMED",
+                "-ea",
+            ]
+            runtime_bin = pathlib.Path(args.host) / "runtime" / "bin"
+            if runtime_bin.is_dir():
+                host_bindings_cmd.append(f"-Djava.library.path={runtime_bin}")
+            host_bindings_cmd += [
+                "-cp",
+                classes,
+                "io.github.ryanrrt.spw.emby.host.HostBindingsTest",
+                host,
+            ]
+            run(host_bindings_cmd)
     else:
         print("DPAPI TEST SKIPPED: pass --host to provide the host JNA runtime.")
     if args.test_only:

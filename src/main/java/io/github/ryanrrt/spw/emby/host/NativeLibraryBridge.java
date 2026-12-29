@@ -21,7 +21,7 @@ public final class NativeLibraryBridge implements NativeLibraryPort {
 
     static final class Bindings {
         final Class<?> voxzenDatabase, appDatabase, appDatabaseImpl;
-        final Class<?> trackType, trackUpdateType, artistType, artistUpdateType, playlistType, trackInPlaylistType, replayGainType;
+        final Class<?> trackType, trackUpdateType, artistType, artistUpdateType, playlistType, playlistUpdateType, trackInPlaylistType, replayGainType;
         final Class<?> trackDaoType, artistDaoType, playlistDaoType;
         final Class<?> trackRepoType, artistRepoType, playlistRepoType, repoServiceType;
         final Class<?> continuationType, flowType, flowKtType, intrinsicsKtType, emptyContextType, function1Type;
@@ -35,7 +35,7 @@ public final class NativeLibraryBridge implements NativeLibraryPort {
         final Field emptyContextInstance;
         final Object kotlinUnit;
 
-        final Constructor<?> trackCtor, trackUpdateCtor, artistCtor, artistUpdateCtor, replayGainCtor;
+        final Constructor<?> trackCtor, trackUpdateCtor, artistCtor, artistUpdateCtor, playlistUpdateCtor, replayGainCtor;
         final Object emptyReplayGain;
 
         final Method trackDaoInsertOrIgnore, trackDaoUpdate, trackDaoGetAllFlow;
@@ -43,10 +43,10 @@ public final class NativeLibraryBridge implements NativeLibraryPort {
 
         final Field artistCoverUpdateAdapterField;
         final Method adapterHandleMultiple, dbUtilPerformSuspending;
-        final Method artistDaoGetAllFlow;
+        final Method artistDaoGetAllFlow, artistRepoGetAllFlow, artistSummaryUnwrap;
         final Method artistRepoUpdateFavorite;
 
-        final Method playlistDaoInsertImported, playlistDaoInsertTracks, playlistDaoDeleteTracks, playlistDaoDeleteRows;
+        final Method playlistDaoInsertImported, playlistDaoUpdateMetadata, playlistDaoInsertTracks, playlistDaoDeleteTracks, playlistDaoDeleteRows;
         final Method playlistDaoGetOrderedTracksFlow;
         final Method playlistRepoQueryAllFlow;
 
@@ -71,6 +71,7 @@ public final class NativeLibraryBridge implements NativeLibraryPort {
             artistType = r.type("com.xuncorp.voxzen.data.entity.Artist");
             artistUpdateType = r.type("com.xuncorp.voxzen.data.update.ArtistUpdate");
             playlistType = r.type("com.xuncorp.voxzen.data.entity.Playlist");
+            playlistUpdateType = tryType(r, "com.xuncorp.voxzen.data.entity.PlaylistUpdate");
             trackInPlaylistType = r.type("com.xuncorp.voxzen.data.entity.TrackInPlaylist");
             replayGainType = r.type("com.xuncorp.voxzen.data.entity.ReplayGain");
 
@@ -174,11 +175,17 @@ public final class NativeLibraryBridge implements NativeLibraryPort {
             artistUpdateCtor =
                     artistUpdateType.getConstructor(
                             String.class, boolean.class, String.class, long.class, int.class);
+            playlistUpdateCtor =
+                    playlistUpdateType == null
+                            ? null
+                            : playlistUpdateType.getConstructor(
+                                    String.class, String.class, String.class);
             replayGainCtor = replayGainType.getConstructor();
             trackCtor.setAccessible(true);
             trackUpdateCtor.setAccessible(true);
             artistCtor.setAccessible(true);
             artistUpdateCtor.setAccessible(true);
+            if (playlistUpdateCtor != null) playlistUpdateCtor.setAccessible(true);
             replayGainCtor.setAccessible(true);
             emptyReplayGain = replayGainCtor.newInstance();
 
@@ -225,9 +232,22 @@ public final class NativeLibraryBridge implements NativeLibraryPort {
                             function1Type,
                             continuationType);
             dbUtilPerformSuspending.setAccessible(true);
-            artistDaoGetAllFlow =
-                    findFlowMethodBySql(
-                            r, artistDaoType, artistDaoImpl, 0, "SELECT * FROM Artist", true, "ArtistDao.queryAllFlow");
+            Method daoArtistsFlow =
+                    tryFlowMethodBySql(
+                            r, artistDaoType, artistDaoImpl, 0, "SELECT * FROM Artist", true);
+            if (daoArtistsFlow != null) {
+                // SPW 1.20.x: ArtistDao 直接暴露 Flow<List<Artist>>
+                artistDaoGetAllFlow = daoArtistsFlow;
+                artistRepoGetAllFlow = null;
+                artistSummaryUnwrap = null;
+            } else {
+                // SPW 1.21.0+: ArtistRepo 暴露 Flow<List<ArtistSummary>>，包装类含唯一返回 Artist 的零参 getter
+                ArtistFlowBinding repoArtists =
+                        findArtistRepoFlow(artistRepoType, flowType, artistType);
+                artistDaoGetAllFlow = null;
+                artistRepoGetAllFlow = repoArtists.flowMethod();
+                artistSummaryUnwrap = repoArtists.unwrapArtist();
+            }
             artistRepoUpdateFavorite =
                     HostReflection.uniqueMethod(
                             artistRepoType,
@@ -257,6 +277,20 @@ public final class NativeLibraryBridge implements NativeLibraryPort {
                                                         continuationType
                                                     }),
                             "PlaylistDao.insertImportedPlaylist");
+            playlistDaoUpdateMetadata =
+                    playlistUpdateType == null
+                            ? null
+                            : HostReflection.uniqueMethod(
+                                    playlistDaoType,
+                                    m ->
+                                            !Modifier.isStatic(m.getModifiers())
+                                                    && Arrays.equals(
+                                                            m.getParameterTypes(),
+                                                            new Class<?>[] {
+                                                                playlistUpdateType,
+                                                                continuationType
+                                                            }),
+                                    "PlaylistDao.update(PlaylistUpdate)");
             playlistDaoInsertTracks =
                     HostReflection.uniqueMethod(
                             playlistDaoType,
@@ -403,6 +437,78 @@ public final class NativeLibraryBridge implements NativeLibraryPort {
             if (matches.size() != 1)
                 throw new ReflectiveOperationException(
                         "Expected unique " + label + ", found " + matches.size());
+            return matches.getFirst();
+        }
+
+        private record ArtistFlowBinding(Method flowMethod, Method unwrapArtist) {}
+
+        private static Class<?> tryType(HostReflection r, String name) {
+            try {
+                return r.type(name);
+            } catch (Exception ignored) {
+                return null;
+            }
+        }
+
+        private static Method tryFlowMethodBySql(
+                HostReflection r,
+                Class<?> daoIface,
+                Class<?> daoImpl,
+                int paramCount,
+                String sqlPattern,
+                boolean exact)
+                throws Exception {
+            try {
+                return findFlowMethodBySql(
+                        r, daoIface, daoImpl, paramCount, sqlPattern, exact, "optional");
+            } catch (ReflectiveOperationException ignored) {
+                return null;
+            }
+        }
+
+        private static ArtistFlowBinding findArtistRepoFlow(
+                Class<?> repoType, Class<?> flowType, Class<?> artistType)
+                throws ReflectiveOperationException {
+            List<ArtistFlowBinding> matches = new ArrayList<>();
+            for (Method m : repoType.getDeclaredMethods()) {
+                if (!Modifier.isPublic(m.getModifiers())
+                        || Modifier.isStatic(m.getModifiers())
+                        || m.getParameterCount() != 0
+                        || m.getReturnType() != flowType) continue;
+                if (!(m.getGenericReturnType() instanceof ParameterizedType flowPt)) continue;
+                Type[] flowArgs = flowPt.getActualTypeArguments();
+                if (flowArgs.length != 1
+                        || !(flowArgs[0] instanceof ParameterizedType listPt)
+                        || listPt.getRawType() != List.class) continue;
+                Type[] listArgs = listPt.getActualTypeArguments();
+                if (listArgs.length != 1 || !(listArgs[0] instanceof Class<?> elemType)) continue;
+                if (elemType == artistType) {
+                    m.setAccessible(true);
+                    matches.add(new ArtistFlowBinding(m, null));
+                } else {
+                    List<Method> getters =
+                            Arrays.stream(elemType.getDeclaredMethods())
+                                    .filter(
+                                            gm ->
+                                                    !gm.isSynthetic()
+                                                            && Modifier.isPublic(gm.getModifiers())
+                                                            && !Modifier.isStatic(gm.getModifiers())
+                                                            && gm.getParameterCount() == 0
+                                                            && gm.getReturnType() == artistType)
+                                    .toList();
+                    if (getters.size() == 1) {
+                        m.setAccessible(true);
+                        Method unwrap = getters.getFirst();
+                        unwrap.setAccessible(true);
+                        matches.add(new ArtistFlowBinding(m, unwrap));
+                    }
+                }
+            }
+            if (matches.size() != 1) {
+                throw new ReflectiveOperationException(
+                        "Expected unique ArtistRepo Flow<List<Artist|Summary>>, found "
+                                + matches.size());
+            }
             return matches.getFirst();
         }
 
@@ -602,6 +708,12 @@ public final class NativeLibraryBridge implements NativeLibraryPort {
                         "Artist", true, "https://spw-emby.local/verify/artist/1", 0L, 1);
         if (sampleArtistUpdate == null)
             throw new IllegalStateException("ArtistUpdate sample verification failed");
+        if (b.playlistUpdateCtor != null) {
+            Object samplePlaylistUpdate =
+                    b.playlistUpdateCtor.newInstance("pl-verify", "Title", "Desc");
+            if (samplePlaylistUpdate == null)
+                throw new IllegalStateException("PlaylistUpdate sample verification failed");
+        }
         if (!b.dbUtilPerformSuspending.canAccess(null))
             throw new IllegalAccessException("DBUtil.performSuspending is not accessible");
         NativeCoverBridge.verify(loader);
@@ -884,10 +996,17 @@ public final class NativeLibraryBridge implements NativeLibraryPort {
     @Override
     public List<ArtistRecord> readAllArtists() throws Exception {
         ensureInstances();
-        Object flow = b.artistDaoGetAllFlow.invoke(artistDao);
+        Object flow =
+                b.artistDaoGetAllFlow != null
+                        ? b.artistDaoGetAllFlow.invoke(artistDao)
+                        : b.artistRepoGetAllFlow.invoke(artistRepo);
         List<?> list = (List<?>) firstFromFlow(flow);
         List<ArtistRecord> out = new ArrayList<>(list.size());
-        for (Object item : list) out.add(fromSpwArtist(item));
+        for (Object item : list) {
+            Object artist =
+                    b.artistSummaryUnwrap != null ? b.artistSummaryUnwrap.invoke(item) : item;
+            if (artist != null) out.add(fromSpwArtist(artist));
+        }
         return out;
     }
 
@@ -994,6 +1113,17 @@ public final class NativeLibraryBridge implements NativeLibraryPort {
                         description == null ? "" : description,
                         tracks);
         return (String) b.playlistType.getMethod("getId").invoke(created);
+    }
+
+    @Override
+    public void updatePlaylistMetadata(String playlistId, String title, String description)
+            throws Exception {
+        if (b.playlistUpdateCtor == null || b.playlistDaoUpdateMetadata == null) return;
+        ensureInstances();
+        Object update =
+                b.playlistUpdateCtor.newInstance(
+                        nn(playlistId), nn(title), description == null ? "" : description);
+        invokeSuspend(b.playlistDaoUpdateMetadata, playlistDao, update);
     }
 
     @Override

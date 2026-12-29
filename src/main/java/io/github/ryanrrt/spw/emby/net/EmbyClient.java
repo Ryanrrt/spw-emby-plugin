@@ -16,7 +16,7 @@ public final class EmbyClient implements AutoCloseable {
     public static final int PAGE_SIZE = 50;
     public static final int SYNC_PAGE_SIZE = 200;
     public static final String CLIENT_NAME = "SPW Emby";
-    public static final String CLIENT_VERSION = "0.4.1";
+    public static final String CLIENT_VERSION = "0.4.2";
 
     private final URI base;
     private final String deviceId;

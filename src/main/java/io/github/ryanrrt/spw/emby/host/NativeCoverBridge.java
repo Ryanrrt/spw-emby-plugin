@@ -123,24 +123,33 @@ public final class NativeCoverBridge implements AutoCloseable {
             Class<?> bufferedSourceType = Class.forName("okio.BufferedSource", false, loader);
             Class<?> desktopFetcher =
                     Class.forName("com.xuncorp.voxzen.image.DesktopAudioCoverFetcher", false, loader);
-            ClassFile dfCf = r.classFile(desktopFetcher);
-            ClassFile.MemberRef imageSourceRef =
-                    dfCf.methods().stream()
-                            .flatMap(m -> m.instructions().stream())
-                            .map(ClassFile.Instruction::member)
-                            .filter(
-                                    ref ->
-                                            ref != null
-                                                    && ref.descriptor()
-                                                            .startsWith(
-                                                                    "(Lokio/BufferedSource;Lokio/FileSystem;")
-                                                    && ref.descriptor()
-                                                            .endsWith(")Lcoil3/decode/ImageSource;"))
-                            .findFirst()
-                            .orElseThrow(
-                                    () ->
-                                            new ReflectiveOperationException(
-                                                    "Cannot locate coil3 ImageSource(BufferedSource, FileSystem, Metadata)"));
+            // SPW 1.20.0 在 DesktopAudioCoverFetcher 中直接构造 ImageSource；
+            // SPW 1.21.0+ 抽离到父类 CachedAudioCoverFetcher，因此沿继承链向上扫描。
+            ClassFile.MemberRef imageSourceRef = null;
+            for (Class<?> cur = desktopFetcher;
+                    cur != null && cur != Object.class && imageSourceRef == null;
+                    cur = cur.getSuperclass()) {
+                ClassFile cf = r.classFile(cur);
+                imageSourceRef =
+                        cf.methods().stream()
+                                .flatMap(m -> m.instructions().stream())
+                                .map(ClassFile.Instruction::member)
+                                .filter(
+                                        ref ->
+                                                ref != null
+                                                        && ref.descriptor()
+                                                                .startsWith(
+                                                                        "(Lokio/BufferedSource;Lokio/FileSystem;")
+                                                        && ref.descriptor()
+                                                                .endsWith(
+                                                                        ")Lcoil3/decode/ImageSource;"))
+                                .findFirst()
+                                .orElse(null);
+            }
+            if (imageSourceRef == null) {
+                throw new ReflectiveOperationException(
+                        "Cannot locate coil3 ImageSource(BufferedSource, FileSystem, Metadata)");
+            }
             imageSourceFactory = r.referencedMethod(imageSourceRef);
             if (!imageSourceFactory.getParameterTypes()[0].equals(bufferedSourceType)) {
                 throw new ReflectiveOperationException("Unexpected ImageSource factory signature");
@@ -185,7 +194,7 @@ public final class NativeCoverBridge implements AutoCloseable {
         if (!b.getCoverImageLoader.canAccess(null)) {
             throw new IllegalAccessException("CoverImageLoader_desktopKt.getCoverImageLoader inaccessible");
         }
-        // 实测用真实 SPW 1.20.0 Okio + Coil3 字节码构造一次内存 SourceFetchResult（不触发 UI/磁盘 IO）
+        // 实测用真实 SPW Okio + Coil3 字节码构造一次内存 SourceFetchResult（不触发 UI/磁盘 IO）
         Object sfr = b.buildSourceFetchResult(new byte[] {(byte) 0x89, 0x50, 0x4E, 0x47});
         if (sfr == null) {
             throw new IllegalStateException("SourceFetchResult sample verification failed");

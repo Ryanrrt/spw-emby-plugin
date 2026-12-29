@@ -29,7 +29,7 @@ Built with reference to [Mystery00/spw-navidrome-plugin](https://github.com/Myst
 
 ## Compatibility
 
-- **Salt Player for Windows**: `1.20.0` (verified on SPW 1.20.0)
+- **Salt Player for Windows**: `1.20.0` / `1.21.0` (verified on SPW 1.20.0 and 1.21.0)
 - **Emby Server**: `4.8` / `4.9` / `4.10+` (supports HTTPS, reverse-proxy subpaths such as `/emby`, and opt-in LAN HTTP)
 
 ## Installation & Usage
